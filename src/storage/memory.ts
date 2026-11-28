@@ -1006,6 +1006,9 @@ async function recoverDraft(
       parsedStart = nowTime - 24 * 60 * 60 * 1000;
     }
 
+    // A clamped start is derived from "now", so it is not stable across runs; the
+    // legacy identity match below relies on that distinction.
+    const startClamped = parsedStart !== draftStart;
     const startedAt = new Date(parsedStart).toISOString();
     const endedAt = nowIso;
     const durationMs = Math.max(0, new Date(endedAt).getTime() - parsedStart);
@@ -1018,14 +1021,14 @@ async function recoverDraft(
     // one would change the pinned session format (and every fingerprint of it), so
     // `save` appends a `Draft checkpoint: <file> [fingerprint: <sha256>]` marker to
     // the session note body (the same marker format `session end` writes). On retry,
-    // an exact fingerprint match proves neither notes nor metadata (`started_at`,
-    // `topic_id`) changed since the saved snapshot — even when a stale draft's
-    // clamped `started_at` shifts between runs, or when a refreshed draft falls
-    // inside the ±60s window. Likewise, if a prior `session end` already recorded
-    // that exact versioned checkpoint line before a lock prevented cleanup, Save
-    // reuses that completed note and retires the leftover draft instead of writing
-    // a duplicate session. Legacy completed notes without a versioned marker
-    // fall back to matching the `# Draft Session: <id>` heading and exact body.
+    // the marker line naming this exact fingerprint proves that neither notes nor
+    // metadata (`started_at`, `topic_id`) changed since the saved snapshot — even
+    // when a stale draft's clamped `started_at` shifts between runs, or when a
+    // refreshed draft falls inside the ±60s window. Likewise, if a prior `session end`
+    // already recorded that exact checkpoint before a lock prevented cleanup, Save
+    // reuses that completed note and retires the leftover draft instead of writing a
+    // duplicate session. Legacy completed notes without a versioned marker fall back
+    // to matching the `# Draft Session: <id>` heading and exact body.
     const draftFileName = path.basename(draftPath);
     const draftFingerprint = computeFingerprint(content);
     const draftHeading = `# Draft Session: ${path.basename(draftPath, '.md')}`;
@@ -1034,24 +1037,6 @@ async function recoverDraft(
     const snapshotMarker = `${snapshotPrefix}${draftFingerprint}]`;
     const savedNoteBody = draftBody ? `${draftBody}\n\n${snapshotMarker}` : snapshotMarker;
     const isHexFingerprint = (value: string): boolean => /^[a-f0-9]+$/.test(value);
-    const parseTrailingSnapshot = (envelopeBody: string): { fingerprint: string; savedDraftBody: string } | null => {
-      if (!envelopeBody.endsWith(']')) return null;
-      const markerStart = envelopeBody.lastIndexOf(snapshotPrefix);
-      if (markerStart === -1) return null;
-      const hex = envelopeBody.slice(markerStart + snapshotPrefix.length, -1);
-      if (!isHexFingerprint(hex)) return null;
-      if (markerStart === 0) {
-        return { fingerprint: hex, savedDraftBody: '' };
-      }
-      const before = envelopeBody.slice(0, markerStart);
-      if (!before.endsWith('\n\n') && !before.endsWith('\r\n\r\n')) {
-        return null;
-      }
-      return {
-        fingerprint: hex,
-        savedDraftBody: before.trim(),
-      };
-    };
     // `writeSessionNote` prepends a single `# Session: <session_id>` line to
     // `savedNoteBody`. Peel off only that generated outer envelope so user-authored
     // `# Session:` or `# Draft Session:` headings inside the draft remain part
@@ -1099,42 +1084,43 @@ async function recoverDraft(
           if (String(fm.topic_id ?? 'unknown') !== topicId) continue;
           const envelopeBody = stripSessionEnvelope(fm.session_id, candidate.body);
           if (envelopeBody === null) continue;
-          const trailingSnapshot = parseTrailingSnapshot(envelopeBody);
-          if (trailingSnapshot !== null) {
-            const rawCandidateStart = typeof fm.started_at === 'string' ? fm.started_at.trim() : '';
-            const candidateStartMs = rawCandidateStart ? new Date(rawCandidateStart).getTime() : Number.NaN;
-            if (Number.isNaN(candidateStartMs)) continue;
-            if (candidateStartMs < acceptedStartLow || candidateStartMs > acceptedStartHigh) continue;
-            if (trailingSnapshot.fingerprint === draftFingerprint && trailingSnapshot.savedDraftBody === draftBody) {
+          // The marker lines are the whole authority, and they are matched by line
+          // rather than by position: `save` appends its marker as a trailing line
+          // while `session end` writes it among its summary lines, and either note
+          // may have been edited since (a blank line inserted before the marker,
+          // the marker moved). Matching the line itself keeps both layouts and both
+          // edits on one recognition path.
+          const bodyLines = envelopeBody.split(/\r?\n/).map((line) => line.trim());
+          const versionedMarkers = bodyLines.filter(
+            (line) =>
+              line.startsWith(snapshotPrefix) &&
+              line.endsWith(']') &&
+              isHexFingerprint(line.slice(snapshotPrefix.length, -1))
+          );
+          if (versionedMarkers.length > 0) {
+            if (versionedMarkers.includes(snapshotMarker)) {
+              // This exact revision is recorded: reuse the note and retire the draft.
               alreadySavedSessionId = fm.session_id;
               break;
             }
-            // A versioned snapshot marker for this draft file is authoritative:
-            // a mismatch means metadata or notes changed, so never fall back.
-            continue;
-          }
-          const versionedMarkerLines = envelopeBody
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(
-              (line) =>
-                line.startsWith(snapshotPrefix) &&
-                line.endsWith(']') &&
-                isHexFingerprint(line.slice(snapshotPrefix.length, -1))
-            );
-          if (versionedMarkerLines.length > 0) {
-            if (versionedMarkerLines.includes(snapshotMarker)) {
-              alreadySavedSessionId = fm.session_id;
-              break;
-            }
-            // A completed session recording another version of this draft cannot
-            // satisfy a refreshed checkpoint on disk.
+            // A completed session recording another revision of this draft cannot
+            // satisfy the refreshed checkpoint on disk, and no weaker signal is
+            // consulted — a versioned marker is authoritative.
             continue;
           }
           const rawCandidateStart = typeof fm.started_at === 'string' ? fm.started_at.trim() : '';
           const candidateStartMs = rawCandidateStart ? new Date(rawCandidateStart).getTime() : Number.NaN;
           if (Number.isNaN(candidateStartMs)) continue;
           if (candidateStartMs < acceptedStartLow || candidateStartMs > acceptedStartHigh) continue;
+          // Legacy notes carry no revision marker, so identity has to be proven from
+          // what they do record. A clamped draft's start instant is derived from
+          // "now" and never stable across runs, so the window above is the only
+          // evidence available for it. An unclamped draft records its own
+          // `started_at`, and a genuine retry must therefore have written exactly
+          // that instant: a different one means the draft's `started_at` was
+          // refreshed after the save, and reusing the note would retire the refresh
+          // and keep the old start time.
+          if (!startClamped && rawCandidateStart !== startedAt) continue;
           if (candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;
@@ -1234,24 +1220,39 @@ function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: strin
  * Returns which supplied draft checkpoints a completed session already records as consumed.
  *
  * @param vaultPath - Vault root path
- * @param drafts - The scanned draft records, each carrying the fingerprint of its note
- *   as the caller last read it
- * @returns The subset of `drafts` whose path a completed session records as consumed
+ * @param drafts - Scanned draft records carrying the fingerprint of the note as read,
+ *   or, for callers that hold only paths, the paths themselves
+ * @returns The subset of the supplied drafts that a completed session records as consumed
  * @remarks
  * Consumed checkpoints are recorded in the session note body as
- * `Draft checkpoint: <filename> [fingerprint: <sha256>]`. A record is consumed when
- * a completed note carries that exact versioned line, so a checkpoint refreshed at
- * the same path with new content counts as unconsumed. Completed notes written
- * before the versioned form carry only `Draft checkpoint: <filename>`, and when a
- * note has no versioned line for this draft at all that path-only marker still
- * counts as consumed: it cannot prove which revision was saved, and re-saving is
- * the more expensive mistake.
+ * `Draft checkpoint: <filename> [fingerprint: <sha256>]`. A record is consumed when a
+ * completed note carries that exact versioned line, so a checkpoint refreshed at the
+ * same path with new content counts as unconsumed. Completed notes written before the
+ * versioned form carry only `Draft checkpoint: <filename>`, and when a note has no
+ * versioned line for this draft at all that path-only marker still counts as
+ * consumed: it cannot prove which revision was saved, and re-saving is the more
+ * expensive mistake.
+ *
+ * Only a confirmed session — supported `palee_schema`, a non-draft `session_id` — can
+ * prove consumption, matching the eligibility rule recovery and the derived views
+ * apply. A note this build does not claim as canonical session history is not
+ * evidence that a draft was saved (#565 review).
+ *
+ * A caller that supplies paths alone has no revision to compare, so any marker for
+ * that filename counts as consumed; that is the contract this helper shipped with,
+ * and it stays available because the helper is part of the exported storage surface.
  */
+function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[]): Set<string>;
+function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[]): Set<string>;
 function getConsumedDraftPaths(
   vaultPath: string,
-  drafts: readonly { path: string; fingerprint: string }[]
+  drafts: readonly string[] | readonly { path: string; fingerprint: string }[]
 ): Set<string> {
-  const draftMarkers = new Map(drafts.map((draft) => [path.basename(draft.path), draft]));
+  const records = (drafts as readonly (string | { path: string; fingerprint: string })[]).map(
+    (draft): { path: string; fingerprint: string | null } =>
+      typeof draft === 'string' ? { path: draft, fingerprint: null } : draft
+  );
+  const draftMarkers = new Map(records.map((draft) => [path.basename(draft.path), draft]));
   const consumed = new Set<string>();
   if (draftMarkers.size === 0) return consumed;
   const sessionsDir = getSessionsDir(vaultPath);
@@ -1261,10 +1262,16 @@ function getConsumedDraftPaths(
     try {
       const content = fs.readFileSync(path.join(sessionsDir, file), 'utf8');
       const { frontmatter, body } = parseFrontmatter(content);
-      if (frontmatter?.status !== 'completed') continue;
+      if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') continue;
       const bodyLines = body.split(/\r?\n/).map((line) => line.trim());
       for (const [name, draft] of draftMarkers) {
         const marker = `Draft checkpoint: ${name}`;
+        if (draft.fingerprint === null) {
+          // A path-only caller has no revision to match: any marker naming this file
+          // counts, which is the behaviour this helper shipped with.
+          if (body.includes(marker)) consumed.add(draft.path);
+          continue;
+        }
         const versioned = `${marker} [fingerprint: ${draft.fingerprint}]`;
         const hasAnyVersioned = bodyLines.some(
           (line) => line.startsWith(`${marker} [fingerprint: `) && line.endsWith(']')
