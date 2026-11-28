@@ -860,4 +860,131 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
       'confirmed session carrying the exact versioned marker must be reused without duplicating'
     );
   });
+
+  /** Writes a completed session note in the pre-versioned layout (path-only or heading match). */
+  function writeCompletedNote(fileName: string, sessionId: string, body: string, startedAt: string): string {
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const target = path.join(sessionsDir, fileName);
+    fs.writeFileSync(
+      target,
+      `---\npalee_schema: 1\nsession_id: ${sessionId}\ntopic_id: T-scoped\nstarted_at: "${startedAt}"\nended_at: "${startedAt}"\nduration_minutes: 1\nstatus: completed\n---\n# Session: ${sessionId}\n\n${body}\n`,
+      'utf8'
+    );
+    return target;
+  }
+
+  test('getConsumedDraftPaths keeps the path-only contract the exported helper shipped with', () => {
+    const draft = writeDraft('DRAFT-S-pppp0040', 'T-scoped', minutesAgo(10));
+    writeCompletedNote(
+      'S-20260101T000000-00000041.md',
+      'S-20260101T000000-00000041',
+      `Draft checkpoint: ${path.basename(draft)}`,
+      minutesAgo(10)
+    );
+
+    // The deciding assertion: a caller holding only paths — the form this helper has
+    // always accepted, and still part of the published storage surface — gets the
+    // conservative answer. Narrowing the signature to records alone fails to compile
+    // here, and at runtime would reach `path.basename(undefined)`.
+    assert.strictEqual(getConsumedDraftPaths(vaultDir, [draft]).has(draft), true);
+
+    // A path-only caller has no revision to compare, so a refresh at the same path
+    // keeps the conservative answer rather than silently switching semantics.
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace('Draft body', 'Refreshed body'), 'utf8');
+    assert.strictEqual(getConsumedDraftPaths(vaultDir, [draft]).has(draft), true);
+  });
+
+  test('getConsumedDraftPaths ignores a completed note this build does not claim', () => {
+    const draft = writeDraft('DRAFT-S-qqqq0042', 'T-scoped', minutesAgo(10));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    const sessionId = 'S-20260101T000000-00000043';
+    const sessionsDir = path.join(vaultDir, '.palee', 'sessions');
+    fs.writeFileSync(
+      path.join(sessionsDir, `${sessionId}.md`),
+      // palee_schema 2 is not a schema this build claims as canonical history.
+      `---\npalee_schema: 2\nsession_id: ${sessionId}\ntopic_id: T-scoped\nstarted_at: "${minutesAgo(10)}"\nended_at: "${minutesAgo(9)}"\nstatus: completed\n---\n# Session: ${sessionId}\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]\n`,
+      'utf8'
+    );
+
+    const records = getTopicDrafts(vaultDir, 'T-scoped');
+    // The deciding assertion: recovery and the derived views require a confirmed
+    // session, so a note they would not claim cannot prove a draft was consumed.
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records).has(draft),
+      false,
+      'an unsupported-schema note must not count as evidence of consumption'
+    );
+  });
+
+  test('Save retry reuses a session-end note whose marker follows a blank line', async () => {
+    const draft = writeDraft('DRAFT-S-rrrr0044', 'T-scoped', minutesAgo(10));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000045.md',
+      'S-20260101T000000-00000045',
+      // `session end` writes the marker among its summary lines; the learner left a
+      // blank line before it while editing the note.
+      `Completed learning session for T-scoped.\nDuration: 10 min.\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the consumed checkpoint is retired');
+    // The deciding assertion: the marker is recognised by its own line, not by its
+    // position, so the edited layout does not read as a different snapshot and
+    // duplicate the session on a Save retry.
+    assert.strictEqual(completedSessionPaths().length, 1, 'the edited layout must not duplicate the session');
+  });
+
+  test('Save retry does not reuse a legacy note after a metadata-only refresh', async () => {
+    const draftId = 'DRAFT-S-ssss0046';
+    const originalStart = minutesAgo(10);
+    const draft = writeDraft(draftId, 'T-scoped', originalStart);
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    writeCompletedNote(
+      'S-20260101T000000-00000047.md',
+      'S-20260101T000000-00000047',
+      // No marker at all: a note written before checkpoints were versioned, matched
+      // only by the draft heading and an identical body.
+      draftBody,
+      originalStart
+    );
+
+    // Refresh only the draft's `started_at`: the body stays byte-identical, so a
+    // body-only match cannot tell this apart from an unchanged retry.
+    const refreshedStart = new Date(Date.now() - 9.5 * 60 * 1000).toISOString();
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace(originalStart, refreshedStart), 'utf8');
+
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    const sessions = completedSessionPaths();
+    // The deciding assertion: reusing the legacy note would retire the refresh and
+    // keep the old start time. A metadata change the note cannot disprove must
+    // produce a new session instead.
+    assert.strictEqual(sessions.length, 2, 'a legacy note cannot absorb a refreshed started_at');
+    const refreshedNote = sessions.find((p) => !p.endsWith('S-20260101T000000-00000047.md'));
+    assert.ok(refreshedNote !== undefined);
+    const { frontmatter } = parseFrontmatter(fs.readFileSync(refreshedNote, 'utf8'));
+    assert.strictEqual(frontmatter?.started_at, refreshedStart, 'the refreshed start time is preserved');
+  });
+
+  test('Save retry still reuses an unchanged legacy note', async () => {
+    const draftId = 'DRAFT-S-tttt0048';
+    const start = minutesAgo(10);
+    const draft = writeDraft(draftId, 'T-scoped', start);
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    writeCompletedNote(
+      'S-20260101T000000-00000049.md',
+      'S-20260101T000000-00000049',
+      draftBody,
+      start
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    // The companion assertion to the test above: the stricter identity rule must not
+    // turn every legacy retry into a duplicate.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'an unchanged legacy retry reuses the note');
+  });
 });
