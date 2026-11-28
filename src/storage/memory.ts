@@ -1230,16 +1230,28 @@ function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: strin
   return matches;
 }
 
-/** Returns which supplied draft checkpoints a completed session already records as consumed. */
+/**
+ * Returns which supplied draft checkpoints a completed session already records as consumed.
+ *
+ * @param vaultPath - Vault root path
+ * @param drafts - The scanned draft records, each carrying the fingerprint of its note
+ *   as the caller last read it
+ * @returns The subset of `drafts` whose path a completed session records as consumed
+ * @remarks
+ * Consumed checkpoints are recorded in the session note body as
+ * `Draft checkpoint: <filename> [fingerprint: <sha256>]`. A record is consumed when
+ * a completed note carries that exact versioned line, so a checkpoint refreshed at
+ * the same path with new content counts as unconsumed. Completed notes written
+ * before the versioned form carry only `Draft checkpoint: <filename>`, and when a
+ * note has no versioned line for this draft at all that path-only marker still
+ * counts as consumed: it cannot prove which revision was saved, and re-saving is
+ * the more expensive mistake.
+ */
 function getConsumedDraftPaths(
   vaultPath: string,
-  drafts: readonly string[] | readonly { path: string; fingerprint: string }[]
+  drafts: readonly { path: string; fingerprint: string }[]
 ): Set<string> {
-  const records = drafts.map((draft) => typeof draft === 'string' ? { path: draft, fingerprint: null } : draft);
-  const draftMarkers = new Map(records.map((draft) => [
-    path.basename(draft.path),
-    draft,
-  ]));
+  const draftMarkers = new Map(drafts.map((draft) => [path.basename(draft.path), draft]));
   const consumed = new Set<string>();
   if (draftMarkers.size === 0) return consumed;
   const sessionsDir = getSessionsDir(vaultPath);
@@ -1253,19 +1265,15 @@ function getConsumedDraftPaths(
       const bodyLines = body.split(/\r?\n/).map((line) => line.trim());
       for (const [name, draft] of draftMarkers) {
         const marker = `Draft checkpoint: ${name}`;
-        if (draft.fingerprint !== null) {
-          const versioned = `${marker} [fingerprint: ${draft.fingerprint}]`;
-          const hasAnyVersioned = bodyLines.some(
-            (line) => line.startsWith(`${marker} [fingerprint: `) && line.endsWith(']')
-          );
-          if (bodyLines.includes(versioned)) {
-            consumed.add(draft.path);
-          } else if (bodyLines.includes(marker) && !hasAnyVersioned) {
-            // Completed notes from before versioned markers remain conservative:
-            // their path-only marker cannot prove which revision was consumed.
-            consumed.add(draft.path);
-          }
-        } else if (bodyLines.some((line) => line === marker || line.startsWith(`${marker} [fingerprint: `))) {
+        const versioned = `${marker} [fingerprint: ${draft.fingerprint}]`;
+        const hasAnyVersioned = bodyLines.some(
+          (line) => line.startsWith(`${marker} [fingerprint: `) && line.endsWith(']')
+        );
+        if (bodyLines.includes(versioned)) {
+          consumed.add(draft.path);
+        } else if (bodyLines.includes(marker) && !hasAnyVersioned) {
+          // Completed notes from before versioned markers remain conservative:
+          // their path-only marker cannot prove which revision was consumed.
           consumed.add(draft.path);
         }
       }
