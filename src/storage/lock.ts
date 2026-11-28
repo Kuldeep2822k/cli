@@ -884,7 +884,10 @@ class Lock {
    * @throws {NodeError} If the lock is held by another active process (`ECONFLICT`)
    *
    * @remarks
-   * Acquires directory lock atomically and starts 15-second heartbeat timer.
+   * The promise form of {@link Lock.acquireSync}, which owns the acquisition: this
+   * is an `async` wrapper rather than a second copy of it, so the record builder,
+   * the `lostLock` reset and the heartbeat timer cannot drift apart between the two
+   * entry points.
    *
    * @example
    * ```typescript
@@ -892,10 +895,7 @@ class Lock {
    * ```
    */
   async acquire(): Promise<void> {
-    this.lockData = createLock(this.lockPath, this.targetPath);
-    // A fresh record means a fresh claim: clear the loss the previous hold observed.
-    this.lostLock = false;
-    this.startHeartbeat();
+    this.acquireSync();
   }
 
   /**
@@ -905,11 +905,12 @@ class Lock {
    * @throws {NodeError} If the lock is held by another active process (`ECONFLICT`)
    *
    * @remarks
-   * The synchronous twin of {@link Lock.acquire} for sync critical sections that
-   * cannot `await` — a single unlink inside `deleteSessionNote`, for example.
-   * `createLock` is itself synchronous (its stale-recovery waits park the thread
-   * through `SyncWait`), so this is `acquire` without the promise wrapper, and the
-   * same heartbeat and {@link Lock.lockLost} bookkeeping govern the hold. Callers
+   * The one implementation of acquisition, for sync critical sections that cannot
+   * `await` — a single unlink inside `deleteSessionNote`, for example — and the body
+   * {@link Lock.acquire} delegates to. `createLock` is itself synchronous (its
+   * stale-recovery waits park the thread through `SyncWait`), so the promise form
+   * needs no second copy, and the heartbeat and {@link Lock.lockLost} bookkeeping
+   * govern every hold either way. Callers
    * classify a refusal with `isConflictError` and yield, as the lock-aware unlink
    * paths do.
    *
