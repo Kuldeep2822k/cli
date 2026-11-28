@@ -827,6 +827,22 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         process.exitCode = ExitCode.PartialImport;
       }
 
+      // A listed draft that is neither deleted nor errored was skipped: its target
+      // lock is held by a live writer, so the unlink yielded and left it for that
+      // writer (#565 P3-02). Saying nothing would read as "the cleanup succeeded"
+      // while a checkpoint the session just recorded as consumed is still on disk.
+      // This is a notice, not a failure — the session itself is recorded — so it
+      // never touches the exit code; the next recovery pass can retire the draft.
+      const deletedPaths = new Set(cleanupResult.deleted);
+      const erroredPaths = new Set(cleanupResult.errors.map((entry) => entry.path));
+      const retainedDraftNames = topicDrafts
+        .map((draft) => draft.path)
+        .filter((draftFullPath) => !deletedPaths.has(draftFullPath) && !erroredPaths.has(draftFullPath))
+        .map((draftFullPath) => path.basename(draftFullPath));
+      for (const name of retainedDraftNames) {
+        warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
+      }
+
       // Regenerate derived views
       await rebuildHotAndIndex(vaultPath);
       if (activeSession?.topic_id === topicId) {
