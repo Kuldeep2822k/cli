@@ -132,7 +132,7 @@ Concludes the study period, calculates actual elapsed time, and formalizes the s
   const durationMinutes = Math.round(durationMs / 60000);
   ```
 - Generates a confirmed session ID (`S-YYYYMMDDTHHMMSS-<hex>.md`) and writes the permanent session note via `writeSessionNote()` containing `started_at`, `ended_at`, `duration_minutes`, and `status: 'completed'`.
-- Deletes the draft checkpoints this session consumed via storage helper `deleteTopicDrafts(vaultPath, topicId, draftPaths, expectedFingerprints)` — the exact checkpoints the session note records above. Each fingerprint comes from the session's scan and is rechecked under the target lock before deletion. A draft created or refreshed after that scan survives for the session that holds it.
+- Deletes the draft checkpoints this session consumed via storage helper `deleteTopicDrafts(vaultPath, topicId, draftPaths, expectedFingerprints)` — the exact checkpoints the session note records above. Each fingerprint comes from the session's scan and is rechecked under the target lock before deletion. A draft created or refreshed after that scan survives for the session that holds it, and a draft whose target lock a live writer holds is left in place and reported with `⚠` rather than counted as deleted.
 - Executes `rebuildHotAndIndex()` to refresh `hot.md` and `index.md`.
 
 ```bash
