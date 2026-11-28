@@ -158,13 +158,13 @@ jobs:
             const hasExistingPriority = priorityLabels.some(p => existingLabels.has(p));
             if (!hasExistingPriority) {
               let matchedPriority = null;
-              if (lowerTitle.includes('priority: critical') || lowerBody.includes('priority: critical') || /\b(p0|critical)\b/i.test(title)) {
+              if (lowerTitle.includes('priority: critical') || /\b(p0|critical)\b/i.test(title)) {
                 matchedPriority = 'priority: critical';
-              } else if (lowerTitle.includes('priority: high') || lowerBody.includes('priority: high') || /\bp1\b/i.test(title)) {
+              } else if (lowerTitle.includes('priority: high') || /\bp1\b/i.test(title)) {
                 matchedPriority = 'priority: high';
-              } else if (lowerTitle.includes('priority: medium') || lowerBody.includes('priority: medium') || /\bp2\b/i.test(title)) {
+              } else if (lowerTitle.includes('priority: medium') || /\bp2\b/i.test(title)) {
                 matchedPriority = 'priority: medium';
-              } else if (lowerTitle.includes('priority: low') || lowerBody.includes('priority: low') || /\bp3\b/i.test(title)) {
+              } else if (lowerTitle.includes('priority: low') || /\bp3\b/i.test(title)) {
                 matchedPriority = 'priority: low';
               }
               if (matchedPriority && !existingLabels.has(matchedPriority) && !toAdd.includes(matchedPriority)) {
@@ -172,26 +172,16 @@ jobs:
               }
             }
 
-            // --- Content-based heuristic labels (add-only) ---
-            const heuristics = new Map([
-              ['ci', /\bci\b/.test(lowerTitle) || /\b(github actions?|workflows?|ci\.yml)\b/.test(lowerTitle) || lowerBody.includes('ci.yml') || lowerBody.includes('github action')],
-              ['dependencies', /\b(deps?|dependencies|package(-lock)?\.json|renovate)\b/.test(lowerTitle) || lowerBody.includes('npm ci') || lowerBody.includes('package.json')],
-              ['storage', /\b(vault|frontmatter|containment|atomic-write|hot\.md)\b/.test(lowerTitle) || lowerBody.includes('src/storage/')],
-              ['core', /\b(sm-2|sm2|mastery|scheduling)\b/.test(lowerTitle) || lowerBody.includes('src/engine/')],
-              ['cli', /\b(cli|palee\s+\w+|--json)\b/.test(lowerTitle) || lowerBody.includes('src/cli/')],
-              ['tests', /\b(tests?|coverage|jest|test suite)\b/.test(lowerTitle) || lowerBody.includes('test/')],
-              ['security', lowerTitle.includes('security') || lowerBody.includes('security') || lowerBody.includes('vulnerab')],
-              ['breaking', lowerTitle.includes('breaking') || lowerBody.includes('breaking change')],
-              ['AI', /\bai\b/.test(lowerTitle) || lowerBody.includes('phase 2 ai')],
-              ['good first issue', lowerTitle.includes('good first') || lowerBody.includes('good first issue')],
-              ['help wanted', lowerTitle.includes('help wanted') || lowerBody.includes('help wanted')],
-            ]);
-
-            for (const [label, shouldAdd] of heuristics) {
-              if (shouldAdd && !existingLabels.has(label) && !toAdd.includes(label)) {
-                toAdd.push(label);
-              }
-            }
+            // --- Content-based heuristic labels: REMOVED 2026-11-29 for precision ---
+            // The old add-only heuristics scanned the whole body for substrings
+            // ('test/', 'src/cli/', 'src/storage/', the word 'security', ...).
+            // Long spec-style issue bodies mention those paths and words in their
+            // acceptance criteria, so nearly every rule fired on nearly every
+            // issue (e.g. #635-#647, filed 2026-11-29, picked up tests/cli/storage/
+            // security labels for work they do not cover). Labels now come only
+            // from precise sources: the title prefix (type), the title scope
+            // (subsystem), and the issue form's own Scope/Area section above.
+            // Do not re-add free-text body scanning here.
 
             // --- Apply changes ---
             if (toAdd.length > 0) {
