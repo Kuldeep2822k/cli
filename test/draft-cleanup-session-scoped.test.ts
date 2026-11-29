@@ -1238,6 +1238,36 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(completedSessionPaths(), before, 'a preamble must not duplicate the session');
   });
 
+  test('Save retry keeps a copied session heading inside the notes', async () => {
+    const draftId = 'DRAFT-S-kkkk0101';
+    const sessionId = 'S-20260101T000000-00000100';
+    // A draft whose notes open with a line identical to the generated envelope — a
+    // heading the learner copied out of a session note.
+    const draftBody = `# Session: ${sessionId}\n\nNotes after a copied heading`;
+    const draft = draftPath(draftId);
+    fs.mkdirSync(path.dirname(draft), { recursive: true });
+    fs.writeFileSync(
+      draft,
+      `---\npalee_schema: 1\nsession_id: ${draftId}\ntopic_id: T-scoped\nstarted_at: "${minutesAgo(10)}"\nended_at: null\nstatus: draft\n---\n${draftBody}\n`,
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      `S-20260101T000000-00000100.md`,
+      sessionId,
+      `${draftBody}\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    // The deciding assertion: only the writer's own envelope line is stripped, so an
+    // identical heading inside the notes survives the comparison. Stripping every
+    // matching line makes the note look like it lacks the notes and duplicates it.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'a copied heading must not duplicate the session');
+  });
+
   test('getConsumedDraftPaths lets versioned evidence outrank an older path-only marker', () => {
     const draft = writeDraft('DRAFT-S-iiii0096', 'T-scoped', minutesAgo(10));
     // Older note: a legacy path-only marker for this file.

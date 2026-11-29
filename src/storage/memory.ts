@@ -1119,13 +1119,19 @@ async function recoverDraft(
             // asks whether the notes are here. A summary that merely precedes the
             // marker still fails, because it does not end with the notes.
             const normalizeEndings = (text: string): string => text.replace(/\r\n?/g, '\n');
-            const notesBeforeMarker = normalizeEndings(
-              rawLines
-                .slice(0, exactIndex)
-                .filter((line) => line.trim() !== `# Session: ${fm.session_id}`)
-                .join('\n')
-                .trim()
-            );
+            const linesBeforeMarker = rawLines.slice(0, exactIndex);
+            // `writeSessionNote` prepends exactly one `# Session: <id>` line, so strip
+            // that one line and only that one. Filtering every matching line would also
+            // remove an identical heading the learner copied into the notes, which then
+            // reads as a mismatch and duplicates the session. Tolerate blank lines above
+            // the envelope (a hand-edited note), because the envelope is still the first
+            // content line the writer produced.
+            const firstContentIndex = linesBeforeMarker.findIndex((line) => line.trim() !== '');
+            const hasEnvelope =
+              firstContentIndex !== -1 &&
+              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id}`;
+            const noteLines = hasEnvelope ? linesBeforeMarker.slice(firstContentIndex + 1) : linesBeforeMarker;
+            const notesBeforeMarker = normalizeEndings(noteLines.join('\n').trim());
             const savedNotes = normalizeEndings(draftBody);
             if (notesBeforeMarker === savedNotes || notesBeforeMarker.endsWith(`\n${savedNotes}`)) {
               alreadySavedSessionId = fm.session_id;
