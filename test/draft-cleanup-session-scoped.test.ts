@@ -808,26 +808,59 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
   });
 
   test('Save retry reuses a legacy note when the draft start is unreadable', async () => {
-    const start = minutesAgo(10);
-    const draft = writeDraft('DRAFT-S-mmmm0061', 'T-scoped', start);
+    // The draft is created unreadable-start first, and the note is written after it —
+    // the order a crashed save leaves behind, which is the only proof a legacy note
+    // can offer here.
+    const draft = writeDraft('DRAFT-S-mmmm0061', 'T-scoped', 'not-a-date');
     const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
-    // The instant an earlier pass would have derived for this draft: the note it
-    // wrote is what a retry has to recognise.
-    writeCompletedNote(
+    const notePath = writeCompletedNote(
       'S-20260101T000000-00000062.md',
       'S-20260101T000000-00000062',
       draftBody,
+      // The instant an earlier pass derived for this draft: the note it wrote is what
+      // a retry has to recognise.
       new Date(Date.now() - 5000).toISOString()
     );
-    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace(start, 'not-a-date'), 'utf8');
+    // Make the write order unambiguous rather than trusting filesystem timestamp
+    // granularity for two writes in the same millisecond.
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(notePath, later, later);
 
     const before = completedSessionPaths();
     assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
     assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
     // The deciding assertion: a start derived from "now" is not stable across runs,
-    // so the legacy match must fall back to the window instead of demanding an exact
+    // so the legacy match falls back to write order instead of demanding an exact
     // instant no earlier pass could have written.
     assert.deepStrictEqual(completedSessionPaths(), before, 'the legacy note is reused');
+  });
+
+  test('Save retry does not retire a refreshed draft against a legacy note', async () => {
+    const draft = writeDraft('DRAFT-S-mmmm0063', 'T-scoped', 'not-a-date');
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    writeCompletedNote(
+      'S-20260101T000000-00000064.md',
+      'S-20260101T000000-00000064',
+      draftBody,
+      new Date(Date.now() - 5000).toISOString()
+    );
+    // A metadata-only refresh after the note: the body and the unreadable start both
+    // stay as they were, so only the write order can distinguish this from an
+    // unchanged retry.
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace('ended_at: null', 'ended_at: null\nreview_note: touched'), 'utf8');
+    const newer = new Date(Date.now() + 5000);
+    fs.utimesSync(draft, newer, newer);
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the refreshed draft is stored in the new session');
+    // The deciding assertion: without write-order proof the note cannot have saved
+    // this revision, so the retry writes a session instead of retiring the refresh.
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'a refreshed draft must not be retired against a note that predates it'
+    );
   });
 
   test('recoverDraft save keeps the notes a lock-blocked session end never copied', async () => {

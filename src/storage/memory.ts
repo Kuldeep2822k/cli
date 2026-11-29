@@ -1133,14 +1133,18 @@ async function recoverDraft(
           if (Number.isNaN(candidateStartMs)) continue;
           if (candidateStartMs < acceptedStartLow || candidateStartMs > acceptedStartHigh) continue;
           // Legacy notes carry no revision marker, so identity has to be proven from
-          // what they do record. A start this run derived from "now" is not stable
-          // across runs, so the window above is the only evidence available for it.
-          // Otherwise a genuine retry must have written this exact instant: a
-          // different one means the draft's `started_at` was refreshed after the
-          // save, and reusing the note would retire the refresh and keep the old
-          // start time. Compared as an instant, so another legal ISO spelling of the
-          // same instant still matches.
+          // what they do record. Two independent signals are available: the start
+          // instant, when this run can state it (an exact match proves a genuine
+          // retry), and the note's write order relative to the draft's — the note
+          // must not predate the draft's last write. A derived start (a clamp, or an
+          // unusable `started_at`) cannot supply the first, so the second is required
+          // there: a metadata-only refresh makes the draft newer than the note, and
+          // retiring it would keep the old start time. With no usable mtime there is
+          // no proof at all, so the retry writes a new session rather than retiring
+          // anything. Compared as instants, so another legal ISO spelling of the same
+          // instant still matches.
           if (!startDerivedFromNow && candidateStartMs !== parsedStart) continue;
+          if (startDerivedFromNow && !(candidateStat.mtimeMs >= draftMtimeMs)) continue;
           if (candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;
