@@ -837,7 +837,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // that does not exist. All three are notices, not failures: the session itself
       // is recorded, so the exit code is untouched and a later pass can retire it.
       for (const entry of cleanupResult.retained) {
-        const name = path.basename(entry.path);
+        // A draft filename comes from the vault, so it is sanitized before it reaches
+        // a terminal — the same guard every other learner-facing string uses.
+        const name = sanitizeForDisplay(path.basename(entry.path));
         if (entry.reason === 'locked') {
           warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
         } else if (entry.reason === 'fingerprint_mismatch') {
