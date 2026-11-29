@@ -1060,6 +1060,50 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
+  test('Save retry reuses a note carrying a CRLF draft body', async () => {
+    const draftId = 'DRAFT-S-cccc0070';
+    const startedAt = minutesAgo(10);
+    const crlfDraft = draftPath(draftId);
+    fs.mkdirSync(path.dirname(crlfDraft), { recursive: true });
+    const crlfBody = `# Draft Session: ${draftId}\r\n\r\nLine one\r\nLine two`;
+    fs.writeFileSync(
+      crlfDraft,
+      `---\r\npalee_schema: 1\r\nsession_id: ${draftId}\r\ntopic_id: T-scoped\r\nstarted_at: "${startedAt}"\r\nended_at: null\r\nstatus: draft\r\n---\r\n${crlfBody}\r\n`,
+      'utf8'
+    );
+    const fingerprint = computeFingerprint(fs.readFileSync(crlfDraft, 'utf8'));
+    const sessionId = 'S-20260101T000000-00000071';
+    const marker = `Draft checkpoint: ${path.basename(crlfDraft)} [fingerprint: ${fingerprint}]`;
+    fs.writeFileSync(
+      path.join(vaultDir, '.palee', 'sessions', `${sessionId}.md`),
+      `---\r\npalee_schema: 1\r\nsession_id: ${sessionId}\r\ntopic_id: T-scoped\r\nstarted_at: "${startedAt}"\r\nended_at: "${startedAt}"\r\nduration_minutes: 1\r\nstatus: completed\r\n---\r\n# Session: ${sessionId}\r\n\r\n${crlfBody}\r\n\r\n${marker}\r\n`,
+      'utf8'
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, crlfDraft, 'save'), true);
+    assert.strictEqual(fs.existsSync(crlfDraft), false, 'the draft is retired');
+    // The deciding assertion: an unchanged CRLF revision must not look changed just
+    // because the extracted body is rebuilt with LF.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'a CRLF body must not duplicate the session');
+  });
+
+  test('deleteTopicDrafts reports a draft that became unparseable as a cleanup error', () => {
+    const draft = writeDraft('DRAFT-S-dddd0072', 'T-scoped', minutesAgo(10));
+    const broken = fs.readFileSync(draft, 'utf8').replace('topic_id: T-scoped', 'topic_id: [unclosed');
+    fs.writeFileSync(draft, broken, 'utf8');
+    const fingerprint = computeFingerprint(broken);
+
+    const result = deleteTopicDrafts(vaultDir, 'T-scoped', [draft], new Map([[draft, fingerprint]]));
+
+    // The deciding assertion: a damaged checkpoint is a cleanup failure, not a
+    // "no longer a checkpoint" retention — the documented outcome is the partial-
+    // failure channel, so a learner learns to repair it.
+    assert.strictEqual(result.errors.length, 1, 'a parse failure is a cleanup error');
+    assert.deepStrictEqual(result.retained, [], 'a damaged file is not merely retained');
+    assert.strictEqual(fs.existsSync(draft), true, 'nothing is deleted');
+  });
+
   test('Save retry does not reuse a legacy note after a metadata-only refresh', async () => {
     const draftId = 'DRAFT-S-ssss0046';
     const originalStart = minutesAgo(10);

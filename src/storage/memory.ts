@@ -1116,7 +1116,11 @@ async function recoverDraft(
               .filter((line) => line.trim() !== `# Session: ${fm.session_id}`)
               .join('\n')
               .trim();
-            if (notesBeforeMarker === draftBody) {
+            // Line endings belong to the writer, not the learner: a CRLF draft is
+            // saved with its CRLF body, so the extraction above (and this comparison)
+            // normalizes them. Rebuilding with LF and comparing against the raw body
+            // rejected an unchanged revision and duplicated it on every retry.
+            if (notesBeforeMarker === draftBody.replace(/\r\n?/g, '\n')) {
               alreadySavedSessionId = fm.session_id;
               break;
             }
@@ -1437,7 +1441,16 @@ function deleteTopicDrafts(
       continue;
     }
     try {
-      const { frontmatter } = parseFrontmatter(content);
+      const parsedDraft = parseFrontmatter(content);
+      const { frontmatter } = parsedDraft;
+      if (parsedDraft.error !== undefined) {
+        // A checkpoint that became unparseable between the scan and this cleanup is a
+        // cleanup failure, not a retention: the documented outcome is the partial-
+        // failure channel ("manual cleanup may be needed"), not a notice that calls a
+        // damaged file "no longer a checkpoint".
+        errors.push({ path: draftPath, error: new Error(parsedDraft.error) });
+        continue;
+      }
       // A listed path must still be a checkpoint of this topic. The historical
       // re-scan got that guard from `getDrafts`' `DRAFT-S-*.md` filter, which an
       // allow-list bypasses; without it a caller could name a completed session
