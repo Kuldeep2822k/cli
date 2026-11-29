@@ -304,16 +304,24 @@ function isLockStale(lockInfo: ParsedLock): boolean {
  * Builds the retryable conflict error every lock-contention path throws.
  *
  * @param detail - What the conflict is, after the `Lock conflict: ` prefix
+ * @param options - `repair: true` marks a lock tree that needs repair rather than a
+ *   live holder, so a caller that yields to contention can tell the two apart
  * @returns The error to throw, carrying `code = 'ECONFLICT'`
  *
  * @remarks
  * The prefix is how {@link isConflictError} recognises the error by text as well as
  * by code, and `exitCodeFor` maps the code to exit 4 (INV-04). One builder so a new
  * contention path cannot invent a wording that exits 5 by accident.
+ *
+ * `repair` is set only where no other process holds the lock: an invalid lock
+ * directory, an unremovable entry, or residue that will not clear. A caller that
+ * treats every conflict as "someone else is writing" would otherwise report a
+ * broken lock tree as ordinary contention and hide it.
  */
-function lockConflict(detail: string): NodeError {
-  const conflictErr = new Error(`Lock conflict: ${detail}`) as NodeError;
+function lockConflict(detail: string, options?: { repair?: boolean }): NodeError {
+  const conflictErr = new Error(`Lock conflict: ${detail}`) as NodeError & { repairNeeded?: boolean };
   conflictErr.code = 'ECONFLICT';
+  if (options?.repair === true) conflictErr.repairNeeded = true;
   return conflictErr;
 }
 
@@ -393,7 +401,8 @@ function spendEnotemptyBudget(attempts: number, targetPath: string, residual: st
       : 'nothing listable';
     throw lockConflict(
       `${targetPath} has a lock directory that would not empty after `
-      + `${ENOTEMPTY_RETRY_ATTEMPTS} retries; still present: ${still}`
+      + `${ENOTEMPTY_RETRY_ATTEMPTS} retries; still present: ${still}`,
+      { repair: true }
     );
   }
   // Same ±25% jitter and 300 ms ceiling the module already uses, so two processes
@@ -496,7 +505,7 @@ function createLock(lockDir: string, targetPath: string): LockData {
       try {
         const lockStat = fs.lstatSync(lockDir);
         if (!lockStat.isDirectory() || lockStat.isSymbolicLink()) {
-          throw lockConflict(`${targetPath} has an invalid lock directory`);
+          throw lockConflict(`${targetPath} has an invalid lock directory`, { repair: true });
         }
       } catch (lstatErr: unknown) {
         const code = (lstatErr as NodeError).code;
@@ -591,7 +600,8 @@ function createLock(lockDir: string, targetPath: string): LockData {
             // refuse now instead of spending the retry budget first (#539).
             if (isDirectoryEntry(filePath)) {
               throw lockConflict(
-                `${targetPath} has a lock directory holding an unremovable entry: ${printableEntryName(file)}`
+                `${targetPath} has a lock directory holding an unremovable entry: ${printableEntryName(file)}`,
+                { repair: true }
               );
             }
           }

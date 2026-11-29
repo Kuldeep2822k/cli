@@ -1111,16 +1111,23 @@ async function recoverDraft(
             // it never copies, so reusing such a note on an explicit Save would
             // delete the draft's notes without storing them anywhere (#565 review).
             // Reuse only when this note actually carries the notes it claims.
-            const notesBeforeMarker = rawLines
-              .slice(0, exactIndex)
-              .filter((line) => line.trim() !== `# Session: ${fm.session_id}`)
-              .join('\n')
-              .trim();
-            // Line endings belong to the writer, not the learner: a CRLF draft is
-            // saved with its CRLF body, so the extraction above (and this comparison)
-            // normalizes them. Rebuilding with LF and comparing against the raw body
-            // rejected an unchanged revision and duplicated it on every retry.
-            if (notesBeforeMarker === draftBody.replace(/\r\n?/g, '\n')) {
+            // Line endings belong to the writer, not the learner: normalize both
+            // sides, then accept either the exact notes or the notes appearing as the
+            // tail of what precedes the marker. `save` writes the notes verbatim, but
+            // a learner may have added a preamble above them while editing the saved
+            // note; the exact marker already proves the revision, and this check only
+            // asks whether the notes are here. A summary that merely precedes the
+            // marker still fails, because it does not end with the notes.
+            const normalizeEndings = (text: string): string => text.replace(/\r\n?/g, '\n');
+            const notesBeforeMarker = normalizeEndings(
+              rawLines
+                .slice(0, exactIndex)
+                .filter((line) => line.trim() !== `# Session: ${fm.session_id}`)
+                .join('\n')
+                .trim()
+            );
+            const savedNotes = normalizeEndings(draftBody);
+            if (notesBeforeMarker === savedNotes || notesBeforeMarker.endsWith(`\n${savedNotes}`)) {
               alreadySavedSessionId = fm.session_id;
               break;
             }
@@ -1296,10 +1303,10 @@ function isVersionedCheckpointMarker(line: string, draftFileName: string): boole
  * `Draft checkpoint: <filename> [fingerprint: <sha256>]`. A record is consumed when a
  * completed note carries that exact versioned line, so a checkpoint refreshed at the
  * same path with new content counts as unconsumed. Completed notes written before the
- * versioned form carry only `Draft checkpoint: <filename>`, and when a note has no
- * versioned line for this draft at all that path-only marker still counts as
- * consumed: it cannot prove which revision was saved, and re-saving is the more
- * expensive mistake.
+ * versioned form carry only `Draft checkpoint: <filename>`, and that path-only marker
+ * still counts as consumed only when no confirmed note records a versioned line for
+ * the filename at all: it cannot prove which revision was saved, so versioned evidence
+ * anywhere in the vault outranks it, and re-saving is the more expensive mistake.
  *
  * Only a confirmed session — supported `palee_schema`, a non-draft `session_id` — can
  * prove consumption, matching the eligibility rule recovery and the derived views
@@ -1325,6 +1332,14 @@ function getConsumedDraftPaths(
   if (draftMarkers.size === 0) return consumed;
   const sessionsDir = getSessionsDir(vaultPath);
   if (!fs.existsSync(sessionsDir)) return consumed;
+  // Versioned evidence is weighed across every confirmed note before a legacy
+  // path-only marker is trusted. An older note may carry the path-only line while a
+  // newer one records a different revision of the same file; deciding note-by-note
+  // would let the older marker win purely by being read first.
+  const exactRevision = new Set<string>();
+  const anyVersioned = new Set<string>();
+  const legacyMarkerSeen = new Set<string>();
+  const pathOnlySeen = new Set<string>();
   for (const file of fs.readdirSync(sessionsDir).sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     try {
@@ -1337,21 +1352,22 @@ function getConsumedDraftPaths(
         if (draft.fingerprint === null) {
           // A path-only caller has no revision to match: any marker naming this file
           // counts, which is the behaviour this helper shipped with.
-          if (body.includes(marker)) consumed.add(draft.path);
+          if (body.includes(marker)) pathOnlySeen.add(draft.path);
           continue;
         }
-        const versioned = formatCheckpointMarker(name, draft.fingerprint);
-        const hasAnyVersioned = bodyLines.some((line) => isVersionedCheckpointMarker(line, name));
-        if (bodyLines.includes(versioned)) {
-          consumed.add(draft.path);
-        } else if (bodyLines.includes(marker) && !hasAnyVersioned) {
-          // Completed notes from before versioned markers remain conservative:
-          // their path-only marker cannot prove which revision was consumed.
-          consumed.add(draft.path);
-        }
+        if (bodyLines.includes(formatCheckpointMarker(name, draft.fingerprint))) exactRevision.add(draft.path);
+        if (bodyLines.some((line) => isVersionedCheckpointMarker(line, name))) anyVersioned.add(draft.path);
+        if (bodyLines.includes(marker)) legacyMarkerSeen.add(draft.path);
       }
     } catch {
       // An unreadable completed note cannot prove that this draft was consumed.
+    }
+  }
+  for (const draft of records) {
+    if (draft.fingerprint === null) {
+      if (pathOnlySeen.has(draft.path)) consumed.add(draft.path);
+    } else if (exactRevision.has(draft.path) || (legacyMarkerSeen.has(draft.path) && !anyVersioned.has(draft.path))) {
+      consumed.add(draft.path);
     }
   }
   return consumed;
@@ -1546,11 +1562,18 @@ function deleteSessionNote(
       lock.acquireSync();
       lockAcquired = true;
     } catch (err: unknown) {
-      if (isConflictError(err)) {
-        onSkip?.('locked');
-        return false;
+      if (!isConflictError(err)) throw err;
+      if ((err as { repairNeeded?: boolean }).repairNeeded === true) {
+        // The lock tree, not a writer, is the problem: an invalid directory, an
+        // unremovable entry, or residue that will not clear. There is no holder to
+        // yield to, so calling this "another process is writing" would be false and
+        // would hide a lock directory that needs repair — propagate it with its own
+        // diagnostic instead of a skip.
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`Lock repair needed: ${detail}`, { cause: err });
       }
-      throw err;
+      onSkip?.('locked');
+      return false;
     }
     try {
       // Re-assert containment now that the lock is held. Acquiring can park the

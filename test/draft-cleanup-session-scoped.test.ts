@@ -1217,4 +1217,77 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     // turn every legacy retry into a duplicate.
     assert.deepStrictEqual(completedSessionPaths(), before, 'an unchanged legacy retry reuses the note');
   });
+
+  test('Save retry reuses a saved note that gained a preamble above the draft body', async () => {
+    const draft = writeDraft('DRAFT-S-hhhh0094', 'T-scoped', minutesAgo(10));
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000095.md',
+      'S-20260101T000000-00000095',
+      `Reviewed the notes below before saving.\n\n${draftBody}\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    // The deciding assertion: the notes are present as the tail of the body above the
+    // exact marker, so an edit that only added a preamble must not duplicate the
+    // session. A summary that does not end with the notes still fails to qualify.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'a preamble must not duplicate the session');
+  });
+
+  test('getConsumedDraftPaths lets versioned evidence outrank an older path-only marker', () => {
+    const draft = writeDraft('DRAFT-S-iiii0096', 'T-scoped', minutesAgo(10));
+    // Older note: a legacy path-only marker for this file.
+    writeCompletedNote(
+      'S-20260101T000000-00000097.md',
+      'S-20260101T000000-00000097',
+      `Draft checkpoint: ${path.basename(draft)}`,
+      minutesAgo(10)
+    );
+    // Newer note: a versioned marker for a *different* revision of the same file.
+    writeCompletedNote(
+      'S-20260102T000000-00000098.md',
+      'S-20260102T000000-00000098',
+      `Draft checkpoint: ${path.basename(draft)} [fingerprint: ${'0'.repeat(64)}]`,
+      minutesAgo(5)
+    );
+
+    const records = getTopicDrafts(vaultDir, 'T-scoped');
+    // The deciding assertion: a note-by-note decision would let the older path-only
+    // marker win by being read first and report a refreshed checkpoint as consumed.
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records).has(draft),
+      false,
+      'versioned evidence for another revision must outrank a legacy path-only marker'
+    );
+  });
+
+  test('deleteSessionNote reports a damaged lock directory instead of yielding to it', () => {
+    const draft = writeDraft('DRAFT-S-jjjj0099', 'T-scoped', minutesAgo(10));
+    // Discover the hashed lock path, then plant a plain file there: an invalid lock
+    // directory that no holder owns.
+    const probe = new Lock(vaultDir, draft);
+    probe.acquireSync();
+    const locksDir = path.join(vaultDir, '.palee', 'locks');
+    const [lockEntry] = fs.readdirSync(locksDir);
+    probe.release();
+    assert.ok(lockEntry !== undefined);
+    const lockPath = path.join(locksDir, lockEntry);
+    fs.rmSync(lockPath, { recursive: true, force: true });
+    fs.writeFileSync(lockPath, 'not a directory', 'utf8');
+
+    let skippedReason: string | null = null;
+    // The deciding assertion: a damaged lock tree has no holder to yield to, so it is
+    // reported as needing repair instead of as ordinary contention.
+    assert.throws(
+      () => deleteSessionNote(vaultDir, draft, undefined, (reason) => { skippedReason = reason; }),
+      /Lock repair needed/,
+      'a damaged lock directory must surface its diagnostic'
+    );
+    assert.strictEqual(skippedReason, null, 'a damaged lock tree is not a live holder');
+    assert.strictEqual(fs.existsSync(draft), true, 'nothing is deleted');
+  });
 });

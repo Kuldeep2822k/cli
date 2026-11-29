@@ -352,48 +352,53 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         let lockSkipped = false;
         let fingerprintSkipped = false;
         let stdinInterrupted = false;
-        for (const draftPath of drafts) {
-          const draftName = path.basename(draftPath);
-          if (inputExhausted) {
-            unresolvedDrafts.push(draftName);
-            stdinInterrupted = true;
-            continue;
-          }
-          note(`\nDraft: ${draftName}`);
-          let recoveryAction: DraftRecoveryAction | null = null;
-          while (!recoveryAction) {
-            const answer = await question('[R]esume  [S]ave as session  [D]iscard  [I]gnore: ');
-            if (answer === null) break;
-            const trimmed = answer.trim().toLowerCase();
-            if (trimmed === 'r') recoveryAction = 'resume';
-            else if (trimmed === 's') recoveryAction = 'save';
-            else if (trimmed === 'd') recoveryAction = 'discard';
-            else if (trimmed === 'i') recoveryAction = 'ignore';
-          }
-          if (!recoveryAction) {
-            unresolvedDrafts.push(draftName);
-            stdinInterrupted = true;
-            continue;
-          }
-          let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
-          const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason) => {
-            skipReason = reason;
-          });
-          if (!resolved) {
-            // A discard or save whose unlink was skipped (either because the
-            // target lock is held by a live writer or because the draft changed
-            // after `save` read its snapshot) leaves the draft in place: it
-            // stays unresolved for this run, because starting a session on top
-            // of it would contradict the choice just made.
-            unresolvedDrafts.push(draftName);
-            if (skipReason === 'fingerprint_mismatch') {
-              fingerprintSkipped = true;
-            } else if (skipReason === 'locked') {
-              lockSkipped = true;
+        try {
+          for (const draftPath of drafts) {
+            const draftName = path.basename(draftPath);
+            if (inputExhausted) {
+              unresolvedDrafts.push(draftName);
+              stdinInterrupted = true;
+              continue;
+            }
+            note(`\nDraft: ${draftName}`);
+            let recoveryAction: DraftRecoveryAction | null = null;
+            while (!recoveryAction) {
+              const answer = await question('[R]esume  [S]ave as session  [D]iscard  [I]gnore: ');
+              if (answer === null) break;
+              const trimmed = answer.trim().toLowerCase();
+              if (trimmed === 'r') recoveryAction = 'resume';
+              else if (trimmed === 's') recoveryAction = 'save';
+              else if (trimmed === 'd') recoveryAction = 'discard';
+              else if (trimmed === 'i') recoveryAction = 'ignore';
+            }
+            if (!recoveryAction) {
+              unresolvedDrafts.push(draftName);
+              stdinInterrupted = true;
+              continue;
+            }
+            let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
+            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason) => {
+              skipReason = reason;
+            });
+            if (!resolved) {
+              // A discard or save whose unlink was skipped (either because the
+              // target lock is held by a live writer or because the draft changed
+              // after `save` read its snapshot) leaves the draft in place: it
+              // stays unresolved for this run, because starting a session on top
+              // of it would contradict the choice just made.
+              unresolvedDrafts.push(draftName);
+              if (skipReason === 'fingerprint_mismatch') {
+                fingerprintSkipped = true;
+              } else if (skipReason === 'locked') {
+                lockSkipped = true;
+              }
             }
           }
+        } finally {
+          // Close the prompt even when a recovery action throws — an unclosed
+          // readline interface holds stdin and leaves the terminal waiting.
+          rl.close();
         }
-        rl.close();
 
         if (unresolvedDrafts.length > 0) {
           // An unanswered menu is the condition the non-interactive path above
