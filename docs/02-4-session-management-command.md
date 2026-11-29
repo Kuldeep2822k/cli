@@ -53,7 +53,7 @@ When `palee session start` is executed:
 - **Non-Interactive Mode**: Alerts the user that unconfirmed drafts exist and suggests running `palee session start --interactive` (exiting with code `2` or emitting `status: 'drafts_pending'` in JSON mode).
 - **Interactive Mode (`-i, --interactive`)**: Prompts the user with four recovery options for each orphaned draft [src/cli/session.ts#96-112](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/session.ts#L96-L112):
   - `[R]esume`: Continues the previous session, retaining the draft.
-  - `[S]ave`: Immediately finalizes and converts the draft into a confirmed session note (`S-*.md`), calculating true elapsed duration from its `started_at` timestamp, and unlinks the draft.
+  - `[S]ave`: Immediately finalizes and converts the draft into a confirmed session note (`S-*.md`), calculating true elapsed duration from its `started_at` timestamp, and unlinks the draft. The note is kept when that unlink is skipped (the draft's lock is held, or it changed during the save), so the recovery can be retried; a `session end` note that merely recorded the checkpoint is not reused, because it never held the draft's notes.
   - `[D]iscard`: Safely unlinks the orphaned draft checkpoint via `deleteSessionNote()`.
   - `[I]gnore`: Leaves the draft file untouched on disk.
 - **Interactive Recovery in JSON Mode**: with `--json` (or `PALEE_JSON=1`) the recovery banner and menu are written to `stderr`, so `stdout` still carries exactly one document. `drafts_pending` is only the non-interactive arm; an interactive run that resolves its drafts then resolves its topic like any other start — it finishes with `started`, or refuses with one `{error}` document at exit `2` when no topic resolves (#546).
@@ -72,8 +72,10 @@ flowchart TD
 
     PromptRecovery --> ExecuteAction["recoverDraft() (Storage Isolation)"]
     PromptRecovery -->|"stdin closes unanswered"| WarnDraft
-    ExecuteAction --> SyncHot
+    ExecuteAction -->|"resolved (draft retired or kept by choice)"| SyncHot
+    ExecuteAction -->|"unresolved: target locked, or draft changed during Save"| RefuseRecovery["Report unresolved draft + reason<br/>Exit Code 2"]
     WarnDraft --> Stop(("Exit"))
+    RefuseRecovery --> Stop
 
     SyncHot --> SetStart["Record started_at in hot.md"]
     SetStart --> PrintHot["Display Active Topic &<br/>Working Memory Excerpt"]
@@ -200,8 +202,8 @@ All session metadata is isolated within the `.palee/` directory at the vault roo
 
 | Exit | Behavior |
 | :---: | :--- |
-| 0 | Session action (`start`, `draft`, `end`, `list`) completed successfully. |
-| 1 | `session end` recorded the session note but a follow-up write partially failed: a draft checkpoint could not be deleted, or `hot.md`'s active-session marker could not be cleared (an OCC conflict on that clear is reported as exit 4). Human mode prints the reason as a warning; under `--json` stdout still carries the `status: "recorded"` document, with the reason in `warnings[]` and the count in `draft_cleanup_failures`. |
-| 2 | Vault path not configured, a `--topic` that resolves to no topic or to several (every candidate is listed), missing `--topic` for `start`/`draft`/`end` when no active topic exists (a refused `start` creates no new active session and prints no banner, so a following `end` still reports no active session — #546), unconfirmed drafts blocking non-interactive `session start`, or unknown action specified. |
+| 0 | Session action (`start`, `draft`, `end`, `list`) completed successfully. A draft that `session end` kept because its lock is held, it changed after the scan, it could not be verified, or it no longer names the topic is **not** a failure: it is reported with its own `⚠` line (a `warnings[]` entry under `--json`) and the run stays `0`. |
+| 1 | `session end` recorded the session note but a follow-up write partially failed: a draft checkpoint could not be read or unlinked, or `hot.md`'s active-session marker could not be cleared (an OCC conflict on that clear is reported as exit 4). Human mode prints the reason as a warning; under `--json` stdout still carries the `status: "recorded"` document, with the reason in `warnings[]` and the count in `draft_cleanup_failures`. |
+| 2 | Vault path not configured, a `--topic` that resolves to no topic or to several (every candidate is listed), missing `--topic` for `start`/`draft`/`end` when no active topic exists (a refused `start` creates no new active session and prints no banner, so a following `end` still reports no active session — #546), unconfirmed drafts blocking non-interactive `session start`, an interactive recovery that could not retire a draft (its target lock is held by another process, or the draft changed during Save), or unknown action specified. |
 | 4 | OCC conflict during session note write or `hot.md` update (`isConflictError`). |
 | 5 | Unexpected runtime exception or storage boundary violation error. |

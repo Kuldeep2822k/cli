@@ -6,7 +6,7 @@ Accepted (2026-11-29)
 
 ## Context
 
-Two defects met in the same code path: the cleanup that retires a draft checkpoint after `session end`, and the retry that decides whether `session save` already saved one.
+Two defects met in the same code path: the cleanup that retires a draft checkpoint after `session end`, and the retry that decides whether the recovery prompt's "Save as session" answer already saved one.
 
 **Cleanup was unscoped and unlocked.** `session end` called `deleteTopicDrafts(vaultPath, topicId)`, which re-scanned `.palee/sessions/` at delete time and unlinked every draft whose frontmatter named the topic. Its Tier-1 timestamp scan had run earlier in the same command, so the two passes could disagree. Two consequences followed. A draft checkpoint created between the scan and the delete — a concurrent `session draft` on the same topic — was destroyed although the ending session never consumed it, and its owner's next `session end` then found nothing to consume. And the unlink took no lock, so it raced a concurrent `atomicWrite` on the same draft: the writer's temp-write/rename could land after the unlink and resurrect the file, or the unlink could report `EPERM`/`EBUSY` on Windows as the writer held the handle mid-rename.
 
@@ -42,13 +42,15 @@ The marker lives in the body rather than in frontmatter so `SessionRecord` stays
 
 ### The recorded revision decides, not the layout
 
-`save` recognises an already-saved draft by finding the marker line that names this draft's exact fingerprint, wherever that line sits. The line is the authority: a versioned marker for the same filename carrying a *different* fingerprint means the note consumed another revision, and no weaker signal is consulted for it.
+`save` recognises an already-saved draft by finding the marker line that names this draft's exact fingerprint, wherever that line sits. A versioned marker for the same filename carrying a *different* fingerprint means the note consumed another revision, and no weaker signal is consulted for it.
+
+A marker names a revision; it does not prove the notes are in that note. `session end` records consumption markers for checkpoints whose bodies it never copies, so treating its marker as "already saved" would retire a draft on an explicit Save while the learner's writing existed nowhere — a silent loss, where the old inference produced a duplicate. Reuse therefore requires both: the exact revision marker *and* the notes themselves in the note. An `session end` marker fails the second condition and Save writes a new session, which is the duplicate INV-49 says it prefers.
 
 Matching the line rather than its position is what lets one rule cover both writers — `save` appends its marker as a trailing line, `session end` writes it among its summary lines — and both edits a learner makes to a note afterwards. A position-based parse of the trailing form read an edited note (a blank line inserted before the marker) as a *different* snapshot, skipped the marker-line check, and let a later Save write a duplicate session.
 
-Legacy completed notes carry no versioned marker, so their identity has to be proven from what they do record: the same `# Draft Session: <id>` heading, a byte-identical body, and — when this run writes the draft's own start time unclamped — the identical `started_at`. The start clause exists because a body-only match cannot see a metadata refresh: a draft whose `started_at` moved keeps its body byte-equal, so matching on bytes alone retired the refresh and stored the old start time. A clamped start (future-dated, or older than 24 hours) is derived from "now" and is not stable across runs, so those keep the ±60 s window as their evidence — the trade there is a rare duplicate rather than a silent loss.
+Legacy completed notes carry no versioned marker, so their identity has to be proven from what they do record. Two shapes qualified before this change and both still do: the same `# Draft Session: <id>` heading with a byte-identical body, or — for hand-edited drafts that carry no heading — a byte-identical body with a note written after the draft. Either way the start time must agree too, unless this run derived it from "now" (a clamp, or a draft whose `started_at` is unusable): a derived instant is not stable across runs, so those keep the ±60 s window as their evidence. The start clause exists because a body-only match cannot see a metadata refresh — a draft whose `started_at` moved keeps its body byte-equal, so matching on bytes alone retired the refresh and stored the old start time.
 
-Only the generated `# Session: <session_id>` envelope is peeled off before any comparison — and only that exact envelope, so a user-authored `# Session:` or `# Draft Session:` heading inside the draft remains part of the compared body and can never make a different draft look saved.
+Only the generated `# Session: <session_id>` envelope is peeled off before the legacy body comparisons — and only that exact envelope, so a user-authored `# Session:` or `# Draft Session:` heading inside the draft remains part of the compared body and can never make a different draft look saved. The versioned marker scan runs on the raw body, so an edit above the heading does not blind it.
 
 Empty drafts keep the old conservative rule: an empty body cannot identify a note, so it is never treated as already saved. The worst case stays a duplicate session, never a lost draft.
 
@@ -62,7 +64,7 @@ The helper keeps its path-only overload. It is part of the published storage sur
 
 A `discard` or `save` whose unlink was skipped leaves the draft on disk. `recoverDraft` now returns `true`/`false` rather than `void`, and an unresolved draft keeps the interactive run at exit `2`, naming the reason — a held lock, a draft changed during save, or stdin closed — instead of starting a session as though the choice had been applied. The three reasons are tracked separately because they call for different user action.
 
-`session end` takes the other half of the same decision. A draft its cleanup skipped is reported as retained and left in place; the session itself is recorded, so this is a notice and never a change to the exit code. Reporting it matters because the alternative — silence — reads as "the cleanup succeeded" while a checkpoint the session has just recorded as consumed is still on disk. `session end` performs no interactive recovery, so the refusal path above does not apply to it.
+`session end` takes the other half of the same decision. A draft its cleanup skipped is reported as retained and left in place, and the reason travels with it — held lock, changed bytes, unverifiable, or no longer a checkpoint of the topic — so the notice never asserts a cause the cleanup did not observe. The session itself is recorded, so this is a notice and never a change to the exit code. Reporting it matters because the alternative — silence — reads as "the cleanup succeeded" while a checkpoint the session has just recorded as consumed is still on disk. `session end` performs no interactive recovery, so the refusal path above does not apply to it.
 
 ### The Tier-1 scan and the consumed-marker agree
 
@@ -73,14 +75,15 @@ Because a lock-skipped cleanup leaves a consumed checkpoint on disk past its own
 ### Positive
 
 - The destructive half of the race is gone: `session end` cannot delete a checkpoint it never consumed, and the unlink cannot land in the middle of another writer's rename.
-- `save` and `end` converge on one session in every refresh combination the tests enumerate, rather than depending on which proxy signal happens to match.
-- The refusal is honest: a draft left on disk is reported with its reason and keeps its checkpoint, instead of silently starting a session that contradicts the answer just given — and `session end` says when it retained one instead of leaving the learner to notice it later.
+- An explicit "Save as session" can no longer delete the only copy of a learner's notes: a consumption marker written by `session end` is not accepted as proof the notes were stored.
+- An interrupted cleanup is visible. `session start` exits `2` naming the draft and the reason; `session end` prints a `⚠` line naming the draft and why it was kept — lock, changed bytes, unverifiable, or no longer a checkpoint — and keeps exit `0`.
 - The marker is auditable in the vault. A reader of a session note can see exactly which draft revisions that session consumed.
 
 ### Negative / Tradeoffs
 
 - **Session note bodies now carry a hash line.** That is a user-visible change to a canonical artifact, and a hand-edited marker can only be *more* conservative (an exact versioned revision, or a heading-and-body match for legacy notes, is still required before a save is considered done), never less.
-- **A legacy note can still be duplicated.** Where the identity a note records cannot settle a refresh — a clamped start, which is derived from "now" — the retry prefers a duplicate session over a silently dropped refresh. Legacy notes are transitional; a versioned marker removes the ambiguity entirely.
+- **A legacy note can still be duplicated.** Where the identity a note records cannot settle a refresh — a start derived from "now", because it was clamped or because the draft's own `started_at` is unusable — the retry prefers a duplicate session over a silently dropped refresh. Legacy notes are transitional; a versioned marker removes the ambiguity entirely.
+- **An explicit Save after a lock-skipped `session end` writes a second session.** The end note holds the consumption marker but not the notes, so Save stores them rather than reusing that note. That is a duplicate on purpose; the alternative is deleting the learner's writing.
 - **A held lock now costs a bounded wait per draft.** A live lock answers `ECONFLICT` immediately, and the Windows transient-handle retries cap at five attempts with 50→300 ms backoff, so the worst case per draft is under two seconds — paid synchronously, on the thread, with no progress output. The alternative (blocking until release) was rejected below.
 - **`getConsumedDraftPaths` scans every completed session note on each call**, from the `session end` path that uses it. That is one pass over a directory whose size is bounded by the learner's own history.
 
