@@ -1157,7 +1157,12 @@ async function recoverDraft(
           // anything. Compared as instants, so another legal ISO spelling of the same
           // instant still matches.
           if (!startDerivedFromNow && candidateStartMs !== parsedStart) continue;
-          if (startDerivedFromNow && !(candidateStat.mtimeMs >= draftMtimeMs)) continue;
+          // Strictly later, not "at least as new": equal timestamps cannot separate a
+          // genuine retry from a metadata refresh written in the same tick, so the
+          // revision is unproven and the retry writes a new session instead of
+          // retiring one. Coarse filesystems can therefore cost a duplicate here; a
+          // retired draft cannot be recovered.
+          if (startDerivedFromNow && !(candidateStat.mtimeMs > draftMtimeMs)) continue;
           if (candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;

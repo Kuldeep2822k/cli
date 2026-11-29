@@ -1268,6 +1268,35 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(completedSessionPaths(), before, 'a copied heading must not duplicate the session');
   });
 
+  test('Save retry treats an equal-mtime legacy match as unproven', async () => {
+    const draft = writeDraft('DRAFT-S-llll0102', 'T-scoped', 'not-a-date');
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    const notePath = writeCompletedNote(
+      'S-20260101T000000-00000103.md',
+      'S-20260101T000000-00000103',
+      draftBody,
+      new Date(Date.now() - 5000).toISOString()
+    );
+    // Metadata-only refresh, then give both files the same timestamp: ordering cannot
+    // separate "the note already saved this" from "the draft changed after the note",
+    // so the revision is unproven.
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace('ended_at: null', 'ended_at: null\nreview_note: touched'), 'utf8');
+    const same = new Date(Date.now() + 5000);
+    fs.utimesSync(draft, same, same);
+    fs.utimesSync(notePath, same, same);
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the refreshed draft is stored in a new session');
+    // The deciding assertion: equal mtimes prove nothing, and the safe outcome is a
+    // duplicate rather than retiring a revision the note may never have recorded.
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'an unprovable revision must not be retired'
+    );
+  });
+
   test('getConsumedDraftPaths lets versioned evidence outrank an older path-only marker', () => {
     const draft = writeDraft('DRAFT-S-iiii0096', 'T-scoped', minutesAgo(10));
     // Older note: a legacy path-only marker for this file.
