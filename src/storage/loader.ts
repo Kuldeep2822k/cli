@@ -376,11 +376,24 @@ const METADATA_READ_WINDOW_BYTES = 8192;
 const FENCE_CARRY_BYTES = 8;
 
 /**
+ * Bytes needed before the opening-fence verdict can be decided.
+ *
+ * @remarks
+ * A UTF-8 BOM (3 bytes) plus the longest anchored pair this function must recognise
+ * — `---\r\n---\r\n` (9 bytes) — fits in 16, with margin for a populated block's
+ * opening fence. Below this the read continues: a positive short read is not EOF, and
+ * deciding on a partial first window would read `--` as "no frontmatter" and drop the
+ * note.
+ */
+const HEAD_DECISION_BYTES = 16;
+
+/**
  * Reads only the head of a note up to the end of its frontmatter block.
  *
  * @param filePath - Absolute path to the Markdown note
- * @param maxBytes - Upper bound on bytes to pull (the stat'd file size; the
- *   read cap has already been applied by the caller)
+ * @param maxBytes - Read cap in bytes. The effective bound is the smaller of this and
+ *   the opened descriptor's size: the file may have been replaced or appended between
+ *   the caller's stat and this open, so the cap is applied to what is actually open.
  * @returns The text read so far, or `null` when the note cannot be opened or read
  *
  * @remarks
@@ -409,27 +422,38 @@ function readFrontmatterSlice(filePath: string, maxBytes: number): string | null
   let fd: number | null = null;
   try {
     fd = fs.openSync(filePath, 'r');
+    // Bound from the opened descriptor, not the caller's earlier stat: the file may
+    // have been replaced or appended in between, and the cap belongs to the size of
+    // what is actually open.
+    const openedSize = fs.fstatSync(fd).size;
+    const limit = Math.max(0, Math.min(maxBytes, openedSize));
     const chunks: Buffer[] = [];
     let total = 0;
     let headDecided = false;
     let carry: Buffer = Buffer.alloc(0);
-    while (total < maxBytes) {
-      const windowBytes = Math.min(METADATA_READ_WINDOW_BYTES, maxBytes - total);
+    while (total < limit) {
+      const windowBytes = Math.min(METADATA_READ_WINDOW_BYTES, limit - total);
       const buf = Buffer.alloc(windowBytes);
       const bytesRead = fs.readSync(fd, buf, 0, windowBytes, total);
-      if (bytesRead <= 0) break; // EOF — return what we hold
+      if (bytesRead <= 0) break; // EOF — a positive short read is not the end
       const chunk = buf.subarray(0, bytesRead);
       chunks.push(chunk);
       total += bytesRead;
       if (!headDecided) {
-        // Both anchored shapes match within ~10 bytes of the (possibly
-        // BOM-prefixed) start, so the first window decides them for every
-        // later one; a window truncated by `maxBytes` ends the loop anyway.
-        const head = chunk.toString('utf8');
+        // Decide the anchored shapes once enough bytes are buffered, or when the
+        // file/cap ends first: a short read must not be read as a truncated fence.
+        if (total < HEAD_DECISION_BYTES && total < limit) continue;
+        const soFar = Buffer.concat(chunks);
+        const head = soFar.toString('utf8');
         const stripped = head.charCodeAt(0) === 0xfeff ? head.slice(1) : head;
         if (!/^---\r?\n/.test(stripped)) break; // no frontmatter at byte 0
         if (/^---\r?\n---(?:\r?\n)?/.test(stripped)) break; // empty fence block complete
         headDecided = true;
+        if (/\r?\n---/.test(head)) break; // populated block complete inside the head
+        carry = soFar.length > FENCE_CARRY_BYTES
+          ? Buffer.from(soFar.subarray(soFar.length - FENCE_CARRY_BYTES))
+          : soFar;
+        continue;
       }
       // Populated-block probe: search the new bytes plus the raw carry, so a
       // fence split across a window boundary is still found while each byte
@@ -439,7 +463,6 @@ function readFrontmatterSlice(filePath: string, maxBytes: number): string | null
       carry = region.length > FENCE_CARRY_BYTES
         ? Buffer.from(region.subarray(region.length - FENCE_CARRY_BYTES))
         : region;
-      if (bytesRead < windowBytes) break; // EOF before any closing fence
     }
     return Buffer.concat(chunks).toString('utf8');
   } catch {
@@ -643,7 +666,7 @@ export function loadTopicMetadata(
     if (noteExceedsReadCap(fileSize)) {
       continue;
     }
-    const slice = readFrontmatterSlice(filePath, fileSize);
+    const slice = readFrontmatterSlice(filePath, MAX_NOTE_SOURCE_BYTES);
     if (slice === null) continue;
     const { frontmatter } = parseFrontmatter(slice);
     const identity = resolveTopicIdentity(frontmatter, vaultPath, filePath);
