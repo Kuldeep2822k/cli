@@ -930,7 +930,10 @@ class Lock {
    * try {
    *   lock.acquireSync();
    * } catch (err) {
-   *   if (isConflictError(err)) return; // a live writer owns the target
+   *   // Contention is a live holder: yield and let it finish. A `repairNeeded`
+   *   // conflict means no holder exists and the lock tree itself is broken, so
+   *   // yielding would hide it — propagate it instead.
+   *   if (isConflictError(err) && (err as { repairNeeded?: boolean }).repairNeeded !== true) return;
    *   throw err;
    * }
    * try {

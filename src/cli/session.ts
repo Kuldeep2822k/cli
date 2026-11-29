@@ -831,6 +831,15 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       if (cleanupResult.errors.length > 0) {
         warn(`⚠ Warning: Failed to clean up ${cleanupResult.errors.length} draft(s) — manual cleanup may be needed.`);
+        // Name each one: the summary says how many, never which. The diagnostic comes
+        // from the failure itself (a parser message, an fs code, or the lock repair
+        // text), and both halves are sanitized because a draft filename and an error
+        // message can carry terminal control sequences.
+        for (const entry of cleanupResult.errors) {
+          const failedName = sanitizeForDisplay(path.basename(entry.path));
+          const diagnostic = sanitizeMultilineForDisplay(entry.error.message);
+          warn(`⚠ Draft ${failedName} could not be cleaned up: ${diagnostic}`);
+        }
         process.exitCode = ExitCode.PartialImport;
       }
 

@@ -97,7 +97,7 @@ A retry writes a **new** session — rather than reusing one — in exactly thes
 | The note records the matching revision but does **not** carry the notes (an `session end` marker) | The marker proves which revision was consumed, not that its body was copied; reusing it would delete the learner's writing. |
 | A legacy note, and the draft's body differs from the note's | A legacy note carries no revision marker, so body equality *is* its identity proof; without it nothing establishes that this note saved this draft. |
 | A legacy note, and the draft's `started_at` differs from the instant the note recorded | The draft was refreshed after the save; reusing the note would keep the old start time. |
-| A legacy note, and the start was derived from "now" (clamped, or an unusable `started_at`) while the note predates the draft's last write — or the draft's mtime is unreadable | There is no identity proof left: the instant is not stable across runs, and write order either contradicts the match or cannot be established. |
+| A legacy note, and the start was derived from "now" (clamped, or an unusable `started_at`) while the note is **not strictly newer** than the draft's last write — equal timestamps included — or either mtime is unreadable | There is no identity proof left: the instant is not stable across runs, and equal or missing timestamps establish nothing about which write came last, so write order cannot vouch for the match. |
 
 Every other retry reuses its note. Legacy notes are transitional: a versioned marker removes all four ambiguities except the second, which is a property of `session end` rather than of the format.
 

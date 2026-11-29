@@ -1297,6 +1297,80 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
+  test('Save retry refuses a legacy match when another note records a different revision', async () => {
+    const draft = writeDraft('DRAFT-S-mmmm0110', 'T-scoped', minutesAgo(10));
+    const parsedDraft = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const draftBody = parsedDraft.body.trim();
+    const start = String(parsedDraft.frontmatter?.started_at ?? minutesAgo(10));
+    // Legacy note that would match on its own: same heading, same body, same recorded
+    // start, and written after the draft.
+    const legacyNote = writeCompletedNote(
+      'S-20260101T000000-00000111.md',
+      'S-20260101T000000-00000111',
+      draftBody,
+      start
+    );
+    const later = new Date(Date.now() + 5000);
+    fs.utimesSync(legacyNote, later, later);
+    // A confirmed note that records a *different* revision of the same file.
+    writeCompletedNote(
+      'S-20260102T000000-00000112.md',
+      'S-20260102T000000-00000112',
+      `Draft checkpoint: ${path.basename(draft)} [fingerprint: ${'0'.repeat(64)}]`,
+      start
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is stored in the new session');
+    // The deciding assertion: versioned evidence for another revision outranks a legacy
+    // body match, so filename order cannot let the markerless note absorb the draft.
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'a legacy match must be vetoed by versioned evidence for another revision'
+    );
+  });
+
+  test('Save retry finds the notes below the marker too', async () => {
+    const draft = writeDraft('DRAFT-S-nnnn0113', 'T-scoped', minutesAgo(10));
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000114.md',
+      'S-20260101T000000-00000114',
+      // The learner moved the marker above the notes while editing the saved note.
+      `Draft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]\n\n${draftBody}`,
+      minutesAgo(10)
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    // The deciding assertion: the notes are present outside the marker line, so the
+    // note qualifies even though they sit below it.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'notes below the marker must still count');
+  });
+
+  test('getConsumedDraftPaths does not treat a short digest as versioned evidence', () => {
+    const draft = writeDraft('DRAFT-S-oooo0115', 'T-scoped', minutesAgo(10));
+    writeCompletedNote(
+      'S-20260101T000000-00000116.md',
+      'S-20260101T000000-00000116',
+      // A path-only marker plus a malformed versioned line: only a full 64-character
+      // digest is revision evidence, so the legacy line still decides.
+      `Draft checkpoint: ${path.basename(draft)}\nDraft checkpoint: ${path.basename(draft)} [fingerprint: 0123456789abcdef]`,
+      minutesAgo(10)
+    );
+
+    const records = getTopicDrafts(vaultDir, 'T-scoped');
+    assert.strictEqual(
+      getConsumedDraftPaths(vaultDir, records).has(draft),
+      true,
+      'a short digest must not override a legacy marker'
+    );
+  });
+
   test('getConsumedDraftPaths lets versioned evidence outrank an older path-only marker', () => {
     const draft = writeDraft('DRAFT-S-iiii0096', 'T-scoped', minutesAgo(10));
     // Older note: a legacy path-only marker for this file.

@@ -1073,6 +1073,33 @@ async function recoverDraft(
     const acceptedStartHigh = Math.max(draftStart, parsedStart) + 60000;
     let alreadySavedSessionId: string | null = null;
     const sessionsDir = getSessionsDir(vaultPath);
+    // Versioned evidence outranks any legacy match, across every confirmed note. If a
+    // note records another revision of this draft, a markerless note cannot prove the
+    // current revision was saved, however well its body matches — so the legacy
+    // fallbacks are disabled entirely. Computed once, before the candidate scan, so
+    // filename order cannot decide the outcome.
+    let legacyReuseVetoed = false;
+    if (fs.existsSync(sessionsDir)) {
+      for (const file of fs.readdirSync(sessionsDir).sort()) {
+        if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+        try {
+          const other = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+          const otherFm = other.frontmatter;
+          if (!isConfirmedSession(otherFm) || otherFm.status !== 'completed') continue;
+          if (String(otherFm.topic_id ?? 'unknown') !== topicId) continue;
+          const recordsOtherRevision = other.body
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .some((line) => isVersionedCheckpointMarker(line, draftFileName) && line !== snapshotMarker);
+          if (recordsOtherRevision) {
+            legacyReuseVetoed = true;
+            break;
+          }
+        } catch {
+          // An unreadable note cannot veto a match.
+        }
+      }
+    }
     if (fs.existsSync(sessionsDir)) {
       // Ascending filename order, as every other scan in this module uses.
       for (const file of fs.readdirSync(sessionsDir).sort()) {
@@ -1120,20 +1147,26 @@ async function recoverDraft(
             // marker still fails, because it does not end with the notes.
             const normalizeEndings = (text: string): string => text.replace(/\r\n?/g, '\n');
             const linesBeforeMarker = rawLines.slice(0, exactIndex);
+            const linesAfterMarker = rawLines.slice(exactIndex + 1);
             // `writeSessionNote` prepends exactly one `# Session: <id>` line, so strip
-            // that one line and only that one. Filtering every matching line would also
-            // remove an identical heading the learner copied into the notes, which then
-            // reads as a mismatch and duplicates the session. Tolerate blank lines above
-            // the envelope (a hand-edited note), because the envelope is still the first
-            // content line the writer produced.
+            // that one line and only that one — by position. Filtering every matching
+            // line would also remove an identical heading the learner copied into the
+            // notes, which then reads as a mismatch and duplicates the session. Blank
+            // lines above the envelope are tolerated; it is still the first content line.
             const firstContentIndex = linesBeforeMarker.findIndex((line) => line.trim() !== '');
             const hasEnvelope =
               firstContentIndex !== -1 &&
               linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id}`;
             const noteLines = hasEnvelope ? linesBeforeMarker.slice(firstContentIndex + 1) : linesBeforeMarker;
-            const notesBeforeMarker = normalizeEndings(noteLines.join('\n').trim());
+            // The notes may sit above or below the marker once a learner has edited the
+            // note, so look for them anywhere outside it — line-aligned, with CRLF/CR
+            // normalized. A note carrying only the marker (the `session end` shape) has
+            // no notes and still does not qualify.
+            const noteText = normalizeEndings([...noteLines, ...linesAfterMarker].join('\n').trim());
             const savedNotes = normalizeEndings(draftBody);
-            if (notesBeforeMarker === savedNotes || notesBeforeMarker.endsWith(`\n${savedNotes}`)) {
+            const carriesNotes =
+              savedNotes === '' ? noteText === '' : `\n${noteText}\n`.includes(`\n${savedNotes}\n`);
+            if (carriesNotes) {
               alreadySavedSessionId = fm.session_id;
               break;
             }
@@ -1163,7 +1196,7 @@ async function recoverDraft(
           // retiring one. Coarse filesystems can therefore cost a duplicate here; a
           // retired draft cannot be recovered.
           if (startDerivedFromNow && !(candidateStat.mtimeMs > draftMtimeMs)) continue;
-          if (candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
+          if (!legacyReuseVetoed && candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;
           }
@@ -1176,6 +1209,7 @@ async function recoverDraft(
           // and the only cost is a possible duplicate for a hand-edited,
           // headingless, note-less draft — never a lost session.
           if (
+            !legacyReuseVetoed &&
             draftBody !== '' &&
             !Number.isNaN(draftMtimeMs) &&
             envelopeBody === draftBody &&
@@ -1299,7 +1333,9 @@ function checkpointMarkerLine(draftFileName: string): string {
 function isVersionedCheckpointMarker(line: string, draftFileName: string): boolean {
   const prefix = checkpointMarkerPrefix(draftFileName);
   if (!line.startsWith(prefix) || !line.endsWith(']')) return false;
-  return /^[a-f0-9]+$/.test(line.slice(prefix.length, -1));
+  // A full lowercase SHA-256, nothing shorter: `isHexFingerprint('a')` once accepted a
+  // one-character "digest", which let a hand-edited marker pass as revision evidence.
+  return /^[a-f0-9]{64}$/.test(line.slice(prefix.length, -1));
 }
 
 /**
