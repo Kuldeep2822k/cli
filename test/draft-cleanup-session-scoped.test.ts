@@ -807,6 +807,32 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(fs.readFileSync(sessionPath, 'utf8'), content, 'a completed note is never unlinked');
   });
 
+  test('Save retry writes a new session when a legacy note body differs', async () => {
+    const draft = writeDraft('DRAFT-S-eeee0080', 'T-scoped', minutesAgo(10));
+    const draftParsed = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
+    const draftBody = draftParsed.body.trim();
+    // Markerless note for the same draft, with every identity signal except the body
+    // matching: same heading, same recorded start. Body equality is the only revision
+    // proof a legacy note carries.
+    writeCompletedNote(
+      'S-20260101T000000-00000081.md',
+      'S-20260101T000000-00000081',
+      `${draftBody}\n\nolder notes`,
+      String(draftParsed.frontmatter?.started_at ?? minutesAgo(10))
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is stored in the new session');
+    // The deciding assertion: a different body cannot be shown to be the revision the
+    // note saved, so the retry stores the current one instead of retiring it.
+    assert.strictEqual(
+      completedSessionPaths().length,
+      before.length + 1,
+      'a legacy note with a different body must not absorb the draft'
+    );
+  });
+
   test('Save retry reuses a legacy note when the draft start is unreadable', async () => {
     // The draft is created unreadable-start first, and the note is written after it —
     // the order a crashed save leaves behind, which is the only proof a legacy note
