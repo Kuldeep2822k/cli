@@ -286,7 +286,20 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.deepStrictEqual(result.deleted, [unchanged]);
     assert.strictEqual(fs.existsSync(unchanged), false);
     assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent);
-    assert.strictEqual(deleteSessionNote(vaultDir, unchanged, fingerprints.get(unchanged)), true);
+    // A stale fingerprint must not authorize the unlink: the file on disk is the
+    // refreshed revision, and the caller's snapshot names a different one. (The
+    // assertion this replaces targeted an already-deleted path, so it passed for any
+    // fingerprint value and pinned nothing.)
+    let staleReason: 'locked' | 'fingerprint_mismatch' | null = null;
+    assert.strictEqual(
+      deleteSessionNote(vaultDir, refreshed, fingerprints.get(refreshed), (reason) => {
+        staleReason = reason;
+      }),
+      false,
+      'a stale fingerprint must not authorize the unlink'
+    );
+    assert.strictEqual(staleReason, 'fingerprint_mismatch');
+    assert.strictEqual(fs.readFileSync(refreshed, 'utf8'), refreshedContent, 'the refreshed draft survives');
   });
 
   test('cleanup checks the fingerprint after acquiring the target lock', () => {
@@ -306,7 +319,12 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
 
     try {
       const result = deleteTopicDrafts(vaultDir, 'T-scoped', [draft], new Map([[draft, fingerprint]]));
-      assert.deepStrictEqual(result, { deleted: [], errors: [] });
+      // The deciding assertion: the refresh is detected and named, not merely left
+      // undeleted. A caller that infers "locked" from absence would tell the learner
+      // to hunt for a process that does not exist.
+      assert.deepStrictEqual(result.deleted, []);
+      assert.deepStrictEqual(result.errors, []);
+      assert.deepStrictEqual(result.retained, [{ path: draft, reason: 'fingerprint_mismatch' }]);
     } finally {
       Lock.prototype.acquireSync = acquireSync;
     }
@@ -322,12 +340,25 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     const content = fs.readFileSync(draft, 'utf8');
     const result = deleteTopicDrafts(vaultDir, 'T-scoped', [draft], new Map());
 
-    assert.deepStrictEqual(result, { deleted: [], errors: [] });
+    assert.deepStrictEqual(result.deleted, []);
+    assert.deepStrictEqual(result.errors, []);
+    // Reported as retained-unverified: the caller learns the path was skipped, not
+    // that cleanup succeeded.
+    assert.deepStrictEqual(result.retained, [{ path: draft, reason: 'unverified' }]);
     assert.strictEqual(fs.readFileSync(draft, 'utf8'), content);
   });
 
-  for (const refreshedTopicId of ['T-race', 'T-scoped']) {
-    test(`session end preserves a scanned checkpoint refreshed onto ${refreshedTopicId}`, async () => {
+  const refreshCases = [
+    // Same topic, new bytes: this case must survive on the fingerprint guard, and
+    // dies if `deleteSessionNote` stops checking it.
+    { refreshedTopicId: 'T-race', label: 'refreshed in place' },
+    // Topic rewritten after the scan: this one survives on the topic guard instead.
+    // Naming the cases separately keeps the second from reading as fingerprint
+    // coverage it never provided.
+    { refreshedTopicId: 'T-scoped', label: 'whose topic changed after the scan' },
+  ] as const;
+  for (const { refreshedTopicId, label } of refreshCases) {
+    test(`session end preserves a scanned checkpoint ${label}`, async () => {
       const draft = writeDraft('DRAFT-S-abcd0020', 'T-race', minutesAgo(10));
       const content = fs.readFileSync(draft, 'utf8');
       const refreshedContent = content
@@ -740,7 +771,66 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
-  test('recoverDraft save does not duplicate a checkpoint already recorded by a lock-blocked session end', async () => {
+  test('save records the versioned checkpoint marker its retry matches on', async () => {
+    const draft = writeDraft('DRAFT-S-uuuu0052', 'T-scoped', minutesAgo(10));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+
+    const [sessionPath] = completedSessionPaths();
+    assert.ok(sessionPath !== undefined);
+    const { body } = parseFrontmatter(fs.readFileSync(sessionPath, 'utf8'));
+    // The deciding assertion: the writer must emit the marker the retry looks for.
+    // Without it a save still "succeeds" for every unit test (the legacy body match
+    // covers it), and only an e2e retry notices the missing revision.
+    assert.ok(
+      body.includes(`Draft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`),
+      'the saved note must record the exact revision it consumed'
+    );
+  });
+
+  test('deleteTopicDrafts retains a listed completed note instead of unlinking it', () => {
+    const sessionPath = writeCompletedNote(
+      'S-20260101T000000-00000060.md',
+      'S-20260101T000000-00000060',
+      'Completed learning session for T-scoped.',
+      minutesAgo(10)
+    );
+    const content = fs.readFileSync(sessionPath, 'utf8');
+
+    const result = deleteTopicDrafts(vaultDir, 'T-scoped', [sessionPath]);
+
+    // The deciding assertion: a caller-supplied path is not trusted to be a draft.
+    // The historical re-scan got this guard from its DRAFT-S-*.md filter; an
+    // allow-list bypasses that filter, so the note would otherwise be unlinked.
+    assert.deepStrictEqual(result.deleted, []);
+    assert.deepStrictEqual(result.retained, [{ path: sessionPath, reason: 'not_a_draft' }]);
+    assert.strictEqual(fs.readFileSync(sessionPath, 'utf8'), content, 'a completed note is never unlinked');
+  });
+
+  test('Save retry reuses a legacy note when the draft start is unreadable', async () => {
+    const start = minutesAgo(10);
+    const draft = writeDraft('DRAFT-S-mmmm0061', 'T-scoped', start);
+    const draftBody = parseFrontmatter(fs.readFileSync(draft, 'utf8')).body.trim();
+    // The instant an earlier pass would have derived for this draft: the note it
+    // wrote is what a retry has to recognise.
+    writeCompletedNote(
+      'S-20260101T000000-00000062.md',
+      'S-20260101T000000-00000062',
+      draftBody,
+      new Date(Date.now() - 5000).toISOString()
+    );
+    fs.writeFileSync(draft, fs.readFileSync(draft, 'utf8').replace(start, 'not-a-date'), 'utf8');
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    // The deciding assertion: a start derived from "now" is not stable across runs,
+    // so the legacy match must fall back to the window instead of demanding an exact
+    // instant no earlier pass could have written.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'the legacy note is reused');
+  });
+
+  test('recoverDraft save keeps the notes a lock-blocked session end never copied', async () => {
     const first = writeDraft('DRAFT-S-vvvv0025', 'T-scoped', minutesAgo(10));
     const second = writeDraft('DRAFT-S-wwww0026', 'T-scoped', minutesAgo(5));
     const lock = new Lock(vaultDir, first);
@@ -756,11 +846,16 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     assert.strictEqual(fs.existsSync(first), true, 'locked draft survives session end');
     assert.strictEqual(fs.existsSync(second), false, 'unlocked draft is consumed and retired');
 
-    // `first` is listed before `second` inside S-end's body (not on the last line);
-    // unchanged Save must still recognize it and retire it without writing a second note.
+    // The end note records `first` as consumed but never copies its notes, so
+    // answering "Save as session" must store them. Reusing that note would delete
+    // the learner's writing while reporting success (#565 review).
     assert.strictEqual(await recoverDraft(vaultDir, first, 'save'), true);
-    assert.strictEqual(fs.existsSync(first), false, 'Save retires the already-consumed leftover draft');
-    assert.deepStrictEqual(completedSessionPaths(), afterEnd, 'Save must not duplicate a checkpoint already recorded by session end');
+    assert.strictEqual(fs.existsSync(first), false, 'Save retires the leftover draft');
+    const afterSave = completedSessionPaths();
+    assert.strictEqual(afterSave.length, 2, 'an end marker is not proof the notes were stored');
+    const savedNote = afterSave.find((p) => !afterEnd.includes(p));
+    assert.ok(savedNote !== undefined);
+    assert.match(fs.readFileSync(savedNote, 'utf8'), /Draft body/, 'the notes survive in the new note');
   });
 
   test('recoverDraft save writes a new session when a lock-blocked session end draft is refreshed', async () => {
@@ -791,8 +886,8 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     const draftFingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
     const snapshotMarker = `Draft checkpoint: ${path.basename(draft)} [fingerprint: ${draftFingerprint}]`;
 
-    // An unsupported-schema note carrying the exact versioned snapshot marker (plus an extra
-    // marker line so it lands in the versionedMarkerLines branch) must not count as already saved.
+    // An unsupported-schema note carrying the exact versioned snapshot marker (plus a
+    // marker for another draft) must not count as already saved.
     const unsupportedSessionPath = path.join(vaultDir, '.palee', 'sessions', 'S-20260101T000000-00000002.md');
     fs.writeFileSync(
       unsupportedSessionPath,
@@ -843,6 +938,10 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
         'status: completed',
         '---',
         '# Session: S-20260101T000000-00000003',
+        '',
+        `# Draft Session: ${path.basename(confirmedDraft, '.md')}`,
+        '',
+        'Draft body',
         '',
         confirmedMarker,
         'Draft checkpoint: DRAFT-S-other [fingerprint: 0123456789abcdef]',
@@ -917,24 +1016,48 @@ describe('Draft cleanup session scoping and lock awareness (#565 P3-02)', () => 
     );
   });
 
-  test('Save retry reuses a session-end note whose marker follows a blank line', async () => {
+  test('Save retry reuses its own note when a blank line sits before the trailing marker', async () => {
     const draft = writeDraft('DRAFT-S-rrrr0044', 'T-scoped', minutesAgo(10));
+    const draftFile = parseFrontmatter(fs.readFileSync(draft, 'utf8'));
     const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
     writeCompletedNote(
       'S-20260101T000000-00000045.md',
       'S-20260101T000000-00000045',
-      // `session end` writes the marker among its summary lines; the learner left a
-      // blank line before it while editing the note.
+      // The layout `save` writes — notes, then the trailing marker — with a blank
+      // line inserted before the marker while editing.
+      `${draftFile.body.trim()}\n\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
+      minutesAgo(10)
+    );
+
+    const before = completedSessionPaths();
+    assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
+    assert.strictEqual(fs.existsSync(draft), false, 'the consumed checkpoint is retired');
+    // The deciding assertion: position does not matter for a note that carries the
+    // notes, so the edited layout is recognised instead of duplicating the session.
+    assert.deepStrictEqual(completedSessionPaths(), before, 'the edited layout must not duplicate the session');
+  });
+
+  test('Save retry stores the notes behind a session-end marker instead of reusing the summary', async () => {
+    const draft = writeDraft('DRAFT-S-rrrr0050', 'T-scoped', minutesAgo(10));
+    const fingerprint = computeFingerprint(fs.readFileSync(draft, 'utf8'));
+    writeCompletedNote(
+      'S-20260101T000000-00000051.md',
+      'S-20260101T000000-00000051',
+      // `session end` records the checkpoint but never copies the draft's notes.
       `Completed learning session for T-scoped.\nDuration: 10 min.\n\nDraft checkpoint: ${path.basename(draft)} [fingerprint: ${fingerprint}]`,
       minutesAgo(10)
     );
 
     assert.strictEqual(await recoverDraft(vaultDir, draft, 'save'), true);
-    assert.strictEqual(fs.existsSync(draft), false, 'the consumed checkpoint is retired');
-    // The deciding assertion: the marker is recognised by its own line, not by its
-    // position, so the edited layout does not read as a different snapshot and
-    // duplicate the session on a Save retry.
-    assert.strictEqual(completedSessionPaths().length, 1, 'the edited layout must not duplicate the session');
+    assert.strictEqual(fs.existsSync(draft), false, 'the draft is retired');
+    const sessions = completedSessionPaths();
+    // The deciding assertion: a marker names a revision, it does not prove the notes
+    // are stored. Reusing the summary note would delete the only copy of them.
+    assert.strictEqual(sessions.length, 2, 'a summary note cannot stand in for notes it never held');
+    assert.ok(
+      sessions.some((sessionPath) => fs.readFileSync(sessionPath, 'utf8').includes('Draft body')),
+      'the notes are stored in a session note'
+    );
   });
 
   test('Save retry does not reuse a legacy note after a metadata-only refresh', async () => {

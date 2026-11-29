@@ -394,7 +394,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(parsed.total_drafts, 0);
     });
 
-    test('B4.8: a new session ignores the start time of an already-consumed lock-yielded draft', async () => {
+    test('B4.16: a new session ignores the start time of an already-consumed lock-yielded draft', async () => {
       env.createTopics(['T-lockyield']);
       env.run(['session', 'draft', '--topic', 'T-lockyield']);
       const [draftName] = env.listSessions().drafts;
@@ -408,15 +408,29 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       // records the draft as consumed, but the lock-aware cleanup yields and
       // the draft stays on disk (#565 P3-02).
       const lock = new Lock(env.vaultDir, draftAbs);
+      let endWarnings: string[] | undefined;
+      let endConsumed: string[] | undefined;
       try {
         await lock.acquire();
         const endRes = env.run(['session', 'end', '--json', '--topic', 'T-lockyield']);
         assert.strictEqual(endRes.status, 0);
+        const parsedEnd = JSON.parse(endRes.stdout) as { warnings?: string[]; consumed_drafts?: string[] };
+        endWarnings = parsedEnd.warnings;
+        endConsumed = parsedEnd.consumed_drafts;
       } finally {
         lock.release();
       }
       assert.strictEqual(env.listSessions().drafts.length, 1, 'the locked draft must survive the first end');
       assert.strictEqual(env.listSessions().confirmed.length, 1);
+      // The retained draft is both reported and excluded from what the note claims
+      // to have consumed: silence would read as "cleanup succeeded", and counting it
+      // would claim a deletion that never happened.
+      assert.deepStrictEqual(
+        endWarnings,
+        [`⚠ Draft ${draftName} is locked by another process and was left in place.`],
+        'the retained draft is named, with its real reason'
+      );
+      assert.deepStrictEqual(endConsumed, [], 'a retained draft was not consumed');
 
       // Resolve the leftover into a new session (ignore keeps the draft), then
       // end the new session. The old note's consumed marker must not veto an
@@ -438,7 +452,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(env.listSessions().confirmed.length, 2);
     });
 
-    test('B4.9: a discard skipped by the target lock keeps the draft unresolved and refuses the start', async () => {
+    test('B4.17: a discard skipped by the target lock keeps the draft unresolved and refuses the start', async () => {
       env.createTopics(['T-lockdiscard']);
       env.run(['session', 'draft', '--topic', 'T-lockdiscard']);
       const [draftName] = env.listSessions().drafts;
@@ -467,7 +481,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(env.listSessions().confirmed.length, 0, 'no session may start past an unresolved draft');
     });
 
-    test('B4.10: a save skipped by the target lock reports the leftover and refuses the start', async () => {
+    test('B4.18: a save skipped by the target lock reports the leftover and refuses the start', async () => {
       env.createTopics(['T-locksave']);
       env.run(['session', 'draft', '--topic', 'T-locksave']);
       const [draftName] = env.listSessions().drafts;
@@ -520,7 +534,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       });
     }
 
-    test('B4.11: a retained consumed draft does not block a new draft-only session', async () => {
+    test('B4.19: a retained consumed draft does not block a new draft-only session', async () => {
       env.createTopics(['T-draftonly']);
       env.run(['session', 'draft', '--topic', 'T-draftonly']);
       const [firstDraft] = env.listSessions().drafts;
@@ -550,7 +564,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(env.listSessions().drafts.length, 0);
     });
 
-    test('B4.12: a retained consumed checkpoint refreshed at the same path is consumed by the next session end', async () => {
+    test('B4.20: a retained consumed checkpoint refreshed at the same path is consumed by the next session end', async () => {
       env.createTopics(['T-refresh-e2e']);
       env.run(['session', 'draft', '--topic', 'T-refresh-e2e']);
       const [draftName] = env.listSessions().drafts;
@@ -585,7 +599,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(env.listSessions().drafts.length, 0);
     });
 
-    test('B4.13: lock-blocked recovery save followed by lock release and session end creates no duplicate note', async () => {
+    test('B4.21: lock-blocked recovery save followed by lock release and session end creates no duplicate note', async () => {
       const topicId = 'T-save-then-end';
       env.createTopics([topicId]);
 
@@ -652,7 +666,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.match(index.raw, /Total Sessions: 1/);
     });
 
-    test('B4.14: lock-blocked recovery save retires cleanly on a subsequent interactive Save retry without duplicating the note', async () => {
+    test('B4.22: lock-blocked recovery save retires cleanly on a subsequent interactive Save retry without duplicating the note', async () => {
       const topicId = 'T-save-then-retry';
       env.createTopics([topicId]);
       env.run(['session', 'draft', '--topic', topicId]);
@@ -686,7 +700,7 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.strictEqual(activeSession.frontmatter?.topic_id, topicId);
     });
 
-    test('B4.15: interactive Save retires a lock-retained session-end checkpoint without duplicating the note', async () => {
+    test('B4.23: interactive Save stores the notes of a lock-retained session-end checkpoint', async () => {
       const topicId = 'T-end-then-save';
       env.createTopics([topicId]);
       env.run(['session', 'draft', '--topic', topicId]);
@@ -712,15 +726,22 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       );
       assert.strictEqual(saveRes.status, 0, `${saveRes.stdout}${saveRes.stderr}`);
       assert.match(saveRes.stdout, /PALEE Session Started/);
-      assert.deepStrictEqual(
-        env.listSessions().confirmed,
-        firstConfirmed,
-        'interactive Save must not duplicate a checkpoint already consumed by session end'
+      // The session-end note records the checkpoint as consumed but never copies the
+      // draft's notes, so an explicit "Save as session" must store them. Reusing that
+      // summary note would retire the draft and lose the writing (#565 review).
+      const afterSave = env.listSessions().confirmed;
+      assert.strictEqual(afterSave.length, firstConfirmed.length + 1, 'interactive Save must store the notes');
+      const savedNote = afterSave.find((name) => !firstConfirmed.includes(name));
+      assert.ok(savedNote !== undefined);
+      assert.match(
+        env.readTopic(path.join('.palee', 'sessions', savedNote)).raw,
+        /Draft learning notes for/,
+        'the notes survive in the new session note'
       );
       assert.deepStrictEqual(env.listSessions().drafts, [], 'interactive Save must retire the leftover draft');
       const index = env.readSessionIndex();
       assert.ok(index !== null);
-      assert.match(index.raw, /Total Sessions: 1/);
+      assert.match(index.raw, /Total Sessions: 2/);
     });
 
     test('B4.7: interactive menu commits save for the first draft and resume for the second', async () => {
