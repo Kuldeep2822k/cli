@@ -22,6 +22,7 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { assertContainedInVault } from './containment';
+import { isWithinVault } from './wikilink';
 import { SUPPORTED_SCHEMA_VERSION } from '../engine/topic-id';
 import { HotMemoryData, ActiveSessionData, SessionRecord, CompletedSessionRecord, DraftRecoveryAction, NodeError } from '../types';
 
@@ -957,7 +958,12 @@ function getDrafts(vaultPath: string): string[] {
  * @param vaultPath - Vault root path
  * @param draftPath - Path to draft checkpoint note
  * @param action - Action to take: `'save'`, `'discard'`, `'resume'`, or `'ignore'`
- * @returns Promise resolving when draft recovery action is executed
+ * @param onSkip - Optional callback invoked with the skip reason when unlink is skipped
+ * @returns Promise resolving to `true` when the draft reached the state the
+ *   action asked for — unlinked (`discard`, `save`), or deliberately kept
+ *   (`resume`, `ignore`) — and `false` when a requested unlink was skipped
+ *   because the target's lock is held by a live writer or the draft changed
+ *   before `save` could retire it, leaving the draft in place
  * @remarks If saving, validates draft start recency (clamping timestamps in the future or older than 24h).
  * @example
  * ```typescript
@@ -967,17 +973,19 @@ function getDrafts(vaultPath: string): string[] {
 async function recoverDraft(
   vaultPath: string,
   draftPath: string,
-  action: DraftRecoveryAction
-): Promise<void> {
-  if (!fs.existsSync(draftPath)) return;
+  action: DraftRecoveryAction,
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+): Promise<boolean> {
+  if (!fs.existsSync(draftPath)) return true; // Already gone — the requested end state holds.
 
   if (action === 'discard') {
-    deleteSessionNote(vaultPath, draftPath);
-    return;
+    // A `false` here means the target lock is held: the draft stays for its
+    // holder, and the caller must treat the choice as not yet applied.
+    return deleteSessionNote(vaultPath, draftPath, undefined, onSkip);
   }
 
   if (action === 'ignore') {
-    return;
+    return true; // Deliberate keep — the draft is resolved by choice.
   }
 
   if (action === 'save') {
@@ -1002,6 +1010,11 @@ async function recoverDraft(
       parsedStart = nowTime - 24 * 60 * 60 * 1000;
     }
 
+    // A start this run derived from "now" — clamped, or the fallback for a draft
+    // with no usable `started_at` — is not stable across runs, so the legacy identity
+    // match below must not require it to repeat exactly.
+    const startDerivedFromNow =
+      parsedStart !== draftStart || !rawStarted || Number.isNaN(new Date(rawStarted).getTime());
     const startedAt = new Date(parsedStart).toISOString();
     const endedAt = nowIso;
     const durationMs = Math.max(0, new Date(endedAt).getTime() - parsedStart);
@@ -1011,26 +1024,36 @@ async function recoverDraft(
     // session note reaches the vault but before the draft is retired, leaving both
     // files, and the next run then has to tell "already saved" from "not yet saved".
     // The session frontmatter carries no provenance key back to the draft, and adding
-    // one would change the pinned session format (and every fingerprint of it), so the
-    // match is made on bytes a save already leaves behind. `writeSessionNote` copies
-    // the draft body verbatim under its own heading, so the draft's
-    // `# Draft Session: <id>` line — carrying the draft's own id — survives inside the
-    // completed note. That is the exact signal. Two drafts always get different
-    // `DRAFT-S-<8 hex>` ids, so unlike a topic-and-time comparison it can never
-    // confuse a second draft of the same topic with a retry of the first.
-    // Hand-edited drafts need not carry that heading, so a weaker second match covers
-    // them: same topic, same notes (the heading lines stripped), a `started_at` inside
-    // the window this pass resolves to, and a note written after this draft — the only
-    // order a save of this draft could have produced.
+    // one would change the pinned session format (and every fingerprint of it), so
+    // `save` appends a `Draft checkpoint: <file> [fingerprint: <sha256>]` marker to
+    // the session note body (the same marker format `session end` writes). On retry,
+    // the marker line naming this exact fingerprint proves that neither notes nor
+    // metadata (`started_at`, `topic_id`) changed since the saved snapshot — even
+    // when a stale draft's clamped `started_at` shifts between runs, or when a
+    // refreshed draft falls inside the ±60s window. Likewise, if a prior `session end`
+    // already recorded that exact checkpoint before a lock prevented cleanup, Save
+    // reuses that completed note and retires the leftover draft instead of writing a
+    // duplicate session. Legacy completed notes without a versioned marker fall back
+    // to matching the `# Draft Session: <id>` heading and exact body.
+    const draftFileName = path.basename(draftPath);
+    const draftFingerprint = computeFingerprint(content);
     const draftHeading = `# Draft Session: ${path.basename(draftPath, '.md')}`;
-    const notesOf = (text: string): string => {
-      let notes = text.trim();
-      while (/^# (?:Draft )?Session:/.test(notes)) {
-        notes = notes.replace(/^# (?:Draft )?Session:[^\n]*\n*/, '').trim();
+    const draftBody = body.trim();
+    const snapshotMarker = formatCheckpointMarker(draftFileName, draftFingerprint);
+    const savedNoteBody = draftBody ? `${draftBody}\n\n${snapshotMarker}` : snapshotMarker;
+    // `writeSessionNote` prepends a single `# Session: <session_id>` line to
+    // `savedNoteBody`. Peel off only that generated outer envelope so user-authored
+    // `# Session:` or `# Draft Session:` headings inside the draft remain part
+    // of the comparison and a heading-only refresh is never treated as saved.
+    const stripSessionEnvelope = (sessionId: string, candidateBody: string): string | null => {
+      const prefix = `# Session: ${sessionId}`;
+      if (!candidateBody.startsWith(prefix)) return null;
+      const afterPrefix = candidateBody.slice(prefix.length);
+      if (afterPrefix !== '' && !afterPrefix.startsWith('\n') && !afterPrefix.startsWith('\r\n')) {
+        return null;
       }
-      return notes;
+      return afterPrefix.replace(/^(?:\r?\n)+/, '').trim();
     };
-    const draftNotes = notesOf(body);
     // ±60s is the same clock-skew tolerance the clamp above uses. The window spans the
     // draft's own start, this pass's resolution, and the draft's last checkpoint,
     // because a stale or future-dated draft clamps to the *then*-current instant: any
@@ -1050,6 +1073,33 @@ async function recoverDraft(
     const acceptedStartHigh = Math.max(draftStart, parsedStart) + 60000;
     let alreadySavedSessionId: string | null = null;
     const sessionsDir = getSessionsDir(vaultPath);
+    // Versioned evidence outranks any legacy match, across every confirmed note. If a
+    // note records another revision of this draft, a markerless note cannot prove the
+    // current revision was saved, however well its body matches — so the legacy
+    // fallbacks are disabled entirely. Computed once, before the candidate scan, so
+    // filename order cannot decide the outcome.
+    let legacyReuseVetoed = false;
+    if (fs.existsSync(sessionsDir)) {
+      for (const file of fs.readdirSync(sessionsDir).sort()) {
+        if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
+        try {
+          const other = parseFrontmatter(fs.readFileSync(path.join(sessionsDir, file), 'utf8'));
+          const otherFm = other.frontmatter;
+          if (!isConfirmedSession(otherFm) || otherFm.status !== 'completed') continue;
+          if (String(otherFm.topic_id ?? 'unknown') !== topicId) continue;
+          const recordsOtherRevision = other.body
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .some((line) => isVersionedCheckpointMarker(line, draftFileName) && line !== snapshotMarker);
+          if (recordsOtherRevision) {
+            legacyReuseVetoed = true;
+            break;
+          }
+        } catch {
+          // An unreadable note cannot veto a match.
+        }
+      }
+    }
     if (fs.existsSync(sessionsDir)) {
       // Ascending filename order, as every other scan in this module uses.
       for (const file of fs.readdirSync(sessionsDir).sort()) {
@@ -1060,18 +1110,97 @@ async function recoverDraft(
           if (candidateStat.size === 0) continue;
           const candidate = parseFrontmatter(fs.readFileSync(candidatePath, 'utf8'));
           const fm = candidate.frontmatter;
-          if (!fm || typeof fm.session_id !== 'string' || fm.session_id.startsWith('DRAFT-')) continue;
+          if (!isConfirmedSession(fm) || typeof fm.session_id !== 'string') continue;
           if (fm.status !== 'completed') continue;
           if (String(fm.topic_id ?? 'unknown') !== topicId) continue;
+          // Marker lines are matched on the raw body, so a note the learner edited
+          // (a line added above the generated heading, the heading itself removed)
+          // still reports which revision it consumed. The generated envelope matters
+          // only to the legacy body comparisons below.
+          const rawLines = candidate.body.split(/\r?\n/);
+          const trimmedLines = rawLines.map((line) => line.trim());
+          const versionedMarkerIndexes: number[] = [];
+          for (const [index, line] of trimmedLines.entries()) {
+            if (isVersionedCheckpointMarker(line, draftFileName)) {
+              versionedMarkerIndexes.push(index);
+            }
+          }
+          if (versionedMarkerIndexes.length > 0) {
+            const exactIndex = versionedMarkerIndexes.find((index) => trimmedLines[index] === snapshotMarker);
+            if (exactIndex === undefined) {
+              // A completed session recording another revision of this draft cannot
+              // satisfy the refreshed checkpoint on disk, and no weaker signal is
+              // consulted — a versioned marker is authoritative.
+              continue;
+            }
+            // A marker names a revision; it does not prove the notes are here.
+            // `session end` records consumption markers for checkpoints whose bodies
+            // it never copies, so reusing such a note on an explicit Save would
+            // delete the draft's notes without storing them anywhere (#565 review).
+            // Reuse only when this note actually carries the notes it claims.
+            // Line endings belong to the writer, not the learner: normalize both
+            // sides, then accept either the exact notes or the notes appearing as the
+            // tail of what precedes the marker. `save` writes the notes verbatim, but
+            // a learner may have added a preamble above them while editing the saved
+            // note; the exact marker already proves the revision, and this check only
+            // asks whether the notes are here. A summary that merely precedes the
+            // marker still fails, because it does not end with the notes.
+            const normalizeEndings = (text: string): string => text.replace(/\r\n?/g, '\n');
+            const linesBeforeMarker = rawLines.slice(0, exactIndex);
+            const linesAfterMarker = rawLines.slice(exactIndex + 1);
+            // `writeSessionNote` prepends exactly one `# Session: <id>` line, so strip
+            // that one line and only that one — by position. Filtering every matching
+            // line would also remove an identical heading the learner copied into the
+            // notes, which then reads as a mismatch and duplicates the session. Blank
+            // lines above the envelope are tolerated; it is still the first content line.
+            const firstContentIndex = linesBeforeMarker.findIndex((line) => line.trim() !== '');
+            const hasEnvelope =
+              firstContentIndex !== -1 &&
+              linesBeforeMarker[firstContentIndex]?.trim() === `# Session: ${fm.session_id}`;
+            const noteLines = hasEnvelope ? linesBeforeMarker.slice(firstContentIndex + 1) : linesBeforeMarker;
+            // The notes may sit above or below the marker once a learner has edited the
+            // note, so look for them anywhere outside it — line-aligned, with CRLF/CR
+            // normalized. A note carrying only the marker (the `session end` shape) has
+            // no notes and still does not qualify.
+            const noteText = normalizeEndings([...noteLines, ...linesAfterMarker].join('\n').trim());
+            const savedNotes = normalizeEndings(draftBody);
+            const carriesNotes =
+              savedNotes === '' ? noteText === '' : `\n${noteText}\n`.includes(`\n${savedNotes}\n`);
+            if (carriesNotes) {
+              alreadySavedSessionId = fm.session_id;
+              break;
+            }
+            continue;
+          }
+          const envelopeBody = stripSessionEnvelope(fm.session_id, candidate.body);
+          if (envelopeBody === null) continue;
           const rawCandidateStart = typeof fm.started_at === 'string' ? fm.started_at.trim() : '';
           const candidateStartMs = rawCandidateStart ? new Date(rawCandidateStart).getTime() : Number.NaN;
           if (Number.isNaN(candidateStartMs)) continue;
           if (candidateStartMs < acceptedStartLow || candidateStartMs > acceptedStartHigh) continue;
-          if (candidate.body.includes(draftHeading)) {
+          // Legacy notes carry no revision marker, so identity has to be proven from
+          // what they do record. Two independent signals are available: the start
+          // instant, when this run can state it (an exact match proves a genuine
+          // retry), and the note's write order relative to the draft's — the note
+          // must not predate the draft's last write. A derived start (a clamp, or an
+          // unusable `started_at`) cannot supply the first, so the second is required
+          // there: a metadata-only refresh makes the draft newer than the note, and
+          // retiring it would keep the old start time. With no usable mtime there is
+          // no proof at all, so the retry writes a new session rather than retiring
+          // anything. Compared as instants, so another legal ISO spelling of the same
+          // instant still matches.
+          if (!startDerivedFromNow && candidateStartMs !== parsedStart) continue;
+          // Strictly later, not "at least as new": equal timestamps cannot separate a
+          // genuine retry from a metadata refresh written in the same tick, so the
+          // revision is unproven and the retry writes a new session instead of
+          // retiring one. Coarse filesystems can therefore cost a duplicate here; a
+          // retired draft cannot be recovered.
+          if (startDerivedFromNow && !(candidateStat.mtimeMs > draftMtimeMs)) continue;
+          if (!legacyReuseVetoed && candidate.body.includes(draftHeading) && envelopeBody === draftBody) {
             alreadySavedSessionId = fm.session_id;
             break;
           }
-          // Empty notes carry no identifying signal: `notesOf === ''` would
+          // Empty notes carry no identifying signal: an empty `draftBody` would
           // match any no-notes completed session of this topic in the window,
           // so with drafts scanned in filename order (not creation order) an
           // older draft could be read as "already saved" by a newer draft's
@@ -1080,9 +1209,10 @@ async function recoverDraft(
           // and the only cost is a possible duplicate for a hand-edited,
           // headingless, note-less draft — never a lost session.
           if (
-            draftNotes !== '' &&
+            !legacyReuseVetoed &&
+            draftBody !== '' &&
             !Number.isNaN(draftMtimeMs) &&
-            notesOf(candidate.body) === draftNotes &&
+            envelopeBody === draftBody &&
             candidateStat.mtimeMs >= draftMtimeMs
           ) {
             alreadySavedSessionId = fm.session_id;
@@ -1101,7 +1231,7 @@ async function recoverDraft(
         started_at: startedAt,
         ended_at: endedAt,
         duration_minutes: durationMinutes,
-      }, body);
+      }, savedNoteBody);
     }
 
     // #328 ordering. `rebuildHotAndIndex` regenerates `.palee/hot.md` and
@@ -1113,14 +1243,19 @@ async function recoverDraft(
     // the unlink itself fails the draft survives and the pass above recognises the
     // session it already produced instead of minting a second one.
     await rebuildHotAndIndex(vaultPath);
-    deleteSessionNote(vaultPath, draftPath);
-    return;
+    return deleteSessionNote(vaultPath, draftPath, draftFingerprint, onSkip);
   }
 
   if (action === 'resume') {
-    // Keep draft for resumption
-    return;
+    // Keep draft for resumption — resolved by choice.
+    return true;
   }
+
+  // Unreachable: `DraftRecoveryAction` is a closed union and every member returned
+  // above. A new member is a compile error here rather than a silent unresolved
+  // draft, which is a stronger guarantee than a fallback statement could give.
+  const unhandledAction: never = action;
+  throw new Error(`Unhandled draft recovery action: ${String(unhandledAction)}`);
 }
 
 /**
@@ -1128,16 +1263,16 @@ async function recoverDraft(
  *
  * @param vaultPath - Vault root path
  * @param topicId - Topic ID
- * @returns Array of matching draft records with path, started_at timestamp, and body
+ * @returns Array of matching draft records with path, started_at timestamp, body, and full-note fingerprint
  * @remarks Filters all existing draft checkpoints by `topic_id`.
  * @example
  * ```typescript
  * const topicDrafts = getTopicDrafts('/vault', 'topic-123');
  * ```
  */
-function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: string; started_at: string; body: string }> {
+function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: string; started_at: string; body: string; fingerprint: string }> {
   const drafts = getDrafts(vaultPath);
-  const matches: Array<{ path: string; started_at: string; body: string }> = [];
+  const matches: Array<{ path: string; started_at: string; body: string; fingerprint: string }> = [];
   for (const draftPath of drafts) {
     try {
       const content = fs.readFileSync(draftPath, 'utf8');
@@ -1147,6 +1282,7 @@ function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: strin
           path: draftPath,
           started_at: (frontmatter.started_at as string) || '',
           body,
+          fingerprint: computeFingerprint(content),
         });
       }
     } catch {
@@ -1156,27 +1292,129 @@ function getTopicDrafts(vaultPath: string, topicId: string): Array<{ path: strin
   return matches;
 }
 
-/** Returns which supplied draft checkpoints a completed session already records as consumed. */
-function getConsumedDraftPaths(vaultPath: string, draftPaths: string[]): Set<string> {
-  const draftMarkers = new Map(draftPaths.map((draftPath) => [
-    `Draft checkpoint: ${path.basename(draftPath)}`,
-    draftPath,
-  ]));
+/**
+ * Prefix every consumed-checkpoint marker line starts with.
+ *
+ * @remarks
+ * One writer and two readers share this format — `session end` and `save` record it,
+ * `recoverDraft`'s retry match and {@link getConsumedDraftPaths} parse it — so the
+ * shape lives in one place instead of being spelled at each site.
+ */
+const CHECKPOINT_MARKER_PREFIX = 'Draft checkpoint: ';
+
+/**
+ * Formats the marker line a completed session note records for the draft revision it consumed.
+ *
+ * @param draftFileName - Basename of the draft checkpoint file
+ * @param fingerprint - Full-note fingerprint of the revision that was consumed
+ * @returns The marker line, without a trailing newline
+ */
+function formatCheckpointMarker(draftFileName: string, fingerprint: string): string {
+  return `${CHECKPOINT_MARKER_PREFIX}${draftFileName} [fingerprint: ${fingerprint}]`;
+}
+
+/** Prefix that begins a versioned marker line for one draft file. */
+function checkpointMarkerPrefix(draftFileName: string): string {
+  return `${CHECKPOINT_MARKER_PREFIX}${draftFileName} [fingerprint: `;
+}
+
+/** A legacy path-only marker line for one draft file, with no revision attached. */
+function checkpointMarkerLine(draftFileName: string): string {
+  return `${CHECKPOINT_MARKER_PREFIX}${draftFileName}`;
+}
+
+/**
+ * Whether a trimmed body line is a versioned marker for the supplied draft file.
+ *
+ * @param line - One trimmed line of a session note body
+ * @param draftFileName - Basename of the draft checkpoint the marker should name
+ * @returns `true` when the line is the marker prefix followed by lowercase hex and `]`
+ */
+function isVersionedCheckpointMarker(line: string, draftFileName: string): boolean {
+  const prefix = checkpointMarkerPrefix(draftFileName);
+  if (!line.startsWith(prefix) || !line.endsWith(']')) return false;
+  // A full lowercase SHA-256, nothing shorter: `isHexFingerprint('a')` once accepted a
+  // one-character "digest", which let a hand-edited marker pass as revision evidence.
+  return /^[a-f0-9]{64}$/.test(line.slice(prefix.length, -1));
+}
+
+/**
+ * Returns which supplied draft checkpoints a completed session already records as consumed.
+ *
+ * @param vaultPath - Vault root path
+ * @param drafts - Scanned draft records carrying the fingerprint of the note as read,
+ *   or, for callers that hold only paths, the paths themselves
+ * @returns The subset of the supplied drafts that a completed session records as consumed
+ * @remarks
+ * Consumed checkpoints are recorded in the session note body as
+ * `Draft checkpoint: <filename> [fingerprint: <sha256>]`. A record is consumed when a
+ * completed note carries that exact versioned line, so a checkpoint refreshed at the
+ * same path with new content counts as unconsumed. Completed notes written before the
+ * versioned form carry only `Draft checkpoint: <filename>`, and that path-only marker
+ * still counts as consumed only when no confirmed note records a versioned line for
+ * the filename at all: it cannot prove which revision was saved, so versioned evidence
+ * anywhere in the vault outranks it, and re-saving is the more expensive mistake.
+ *
+ * Only a confirmed session — supported `palee_schema`, a non-draft `session_id` — can
+ * prove consumption, matching the eligibility rule recovery and the derived views
+ * apply. A note this build does not claim as canonical session history is not
+ * evidence that a draft was saved (#565 review).
+ *
+ * A caller that supplies paths alone has no revision to compare, so any marker for
+ * that filename counts as consumed; that is the contract this helper shipped with,
+ * and it stays available because the helper is part of the exported storage surface.
+ */
+function getConsumedDraftPaths(vaultPath: string, draftPaths: readonly string[]): Set<string>;
+function getConsumedDraftPaths(vaultPath: string, drafts: readonly { path: string; fingerprint: string }[]): Set<string>;
+function getConsumedDraftPaths(
+  vaultPath: string,
+  drafts: readonly string[] | readonly { path: string; fingerprint: string }[]
+): Set<string> {
+  const records = (drafts as readonly (string | { path: string; fingerprint: string })[]).map(
+    (draft): { path: string; fingerprint: string | null } =>
+      typeof draft === 'string' ? { path: draft, fingerprint: null } : draft
+  );
+  const draftMarkers = new Map(records.map((draft) => [path.basename(draft.path), draft]));
   const consumed = new Set<string>();
   if (draftMarkers.size === 0) return consumed;
   const sessionsDir = getSessionsDir(vaultPath);
   if (!fs.existsSync(sessionsDir)) return consumed;
+  // Versioned evidence is weighed across every confirmed note before a legacy
+  // path-only marker is trusted. An older note may carry the path-only line while a
+  // newer one records a different revision of the same file; deciding note-by-note
+  // would let the older marker win purely by being read first.
+  const exactRevision = new Set<string>();
+  const anyVersioned = new Set<string>();
+  const legacyMarkerSeen = new Set<string>();
+  const pathOnlySeen = new Set<string>();
   for (const file of fs.readdirSync(sessionsDir).sort()) {
     if (!file.startsWith('S-') || !file.endsWith('.md')) continue;
     try {
       const content = fs.readFileSync(path.join(sessionsDir, file), 'utf8');
       const { frontmatter, body } = parseFrontmatter(content);
-      if (frontmatter?.status !== 'completed') continue;
-      for (const [marker, draftPath] of draftMarkers) {
-        if (body.includes(marker)) consumed.add(draftPath);
+      if (!isConfirmedSession(frontmatter) || frontmatter.status !== 'completed') continue;
+      const bodyLines = body.split(/\r?\n/).map((line) => line.trim());
+      for (const [name, draft] of draftMarkers) {
+        const marker = checkpointMarkerLine(name);
+        if (draft.fingerprint === null) {
+          // A path-only caller has no revision to match: any marker naming this file
+          // counts, which is the behaviour this helper shipped with.
+          if (body.includes(marker)) pathOnlySeen.add(draft.path);
+          continue;
+        }
+        if (bodyLines.includes(formatCheckpointMarker(name, draft.fingerprint))) exactRevision.add(draft.path);
+        if (bodyLines.some((line) => isVersionedCheckpointMarker(line, name))) anyVersioned.add(draft.path);
+        if (bodyLines.includes(marker)) legacyMarkerSeen.add(draft.path);
       }
     } catch {
       // An unreadable completed note cannot prove that this draft was consumed.
+    }
+  }
+  for (const draft of records) {
+    if (draft.fingerprint === null) {
+      if (pathOnlySeen.has(draft.path)) consumed.add(draft.path);
+    } else if (exactRevision.has(draft.path) || (legacyMarkerSeen.has(draft.path) && !anyVersioned.has(draft.path))) {
+      consumed.add(draft.path);
     }
   }
   return consumed;
@@ -1196,39 +1434,116 @@ function hasCompletedSession(vaultPath: string, sessionId: string): boolean {
 }
 
 /**
- * Deletes all draft checkpoints matching a specific topic ID.
+ * Deletes draft checkpoints matching a specific topic ID.
  *
  * @param vaultPath - Vault root path
  * @param topicId - Topic ID
- * @returns Object with `deleted` paths array and `errors` array of `{ path, error }` for any failures
+ * @param draftPaths - Optional allow-list of the exact draft paths to delete — the
+ *   checkpoints the caller's session recorded as consumed
+ * @param expectedFingerprints - Optional scanned fingerprints keyed by draft path
+ * @returns `deleted` paths, `errors` for failures, and `retained` entries naming the
+ *   drafts left on disk and why: `locked` (a live writer holds the target),
+ *   `fingerprint_mismatch` (the note changed after the caller scanned it), or
+ *   `not_a_draft` (the listed path no longer names a checkpoint of `topicId`)
  * @remarks
- * Attempts deletion of all matching draft files. Read errors (ENOENT, EACCES), parse errors,
- * and unlink errors are captured in the returned `errors` array rather than swallowed silently.
+ * When `draftPaths` is supplied, only those files are deleted (#565 P3-02): a
+ * same-topic draft that appeared after the caller's scan — a concurrent
+ * `session draft` on the topic — was never consumed by the caller's session and
+ * must survive for the session that holds it. Without the list the historical
+ * behavior stands: every same-topic draft present now is deleted. Each listed
+ * path is still verified to be a draft of `topicId` before the unlink — a completed
+ * session note named by the caller is retained, never unlinked.
+ *
+ * A draft whose target lock is held by a live writer is left in place
+ * (`deleteSessionNote` yields) and reported in `retained`, never counted as deleted
+ * or as an error. With `expectedFingerprints`, the full-note fingerprint is checked
+ * under that lock; changed drafts and paths without a supplied fingerprint are
+ * retained. A listed draft that is already gone is counted as deleted — the goal
+ * state holds — while other read errors (EACCES), parse errors, and unlink errors
+ * are captured in the returned `errors` array rather than swallowed silently.
  * @example
  * ```typescript
  * const { deleted, errors } = deleteTopicDrafts('/vault', 'topic-123');
  * if (errors.length > 0) { console.warn('Cleanup warnings:', errors); }
  * ```
  */
-function deleteTopicDrafts(vaultPath: string, topicId: string): { deleted: string[]; errors: Array<{ path: string; error: Error }> } {
-  const drafts = getDrafts(vaultPath);
+function deleteTopicDrafts(
+  vaultPath: string,
+  topicId: string,
+  draftPaths?: readonly string[],
+  expectedFingerprints?: ReadonlyMap<string, string>
+): {
+  deleted: string[];
+  errors: Array<{ path: string; error: Error }>;
+  retained: Array<{ path: string; reason: 'locked' | 'fingerprint_mismatch' | 'not_a_draft' | 'unverified' }>;
+} {
+  const scopedPaths = draftPaths ? [...new Set(draftPaths)].sort() : null;
+  const drafts = scopedPaths ?? getDrafts(vaultPath);
   const deleted: string[] = [];
   const errors: Array<{ path: string; error: Error }> = [];
+  const retained: Array<{ path: string; reason: 'locked' | 'fingerprint_mismatch' | 'not_a_draft' | 'unverified' }> = [];
 
   for (const draftPath of drafts) {
+    const expectedFingerprint = expectedFingerprints?.get(draftPath);
+    if (expectedFingerprints && expectedFingerprint === undefined) {
+      // A listed path with no scanned fingerprint cannot be verified, so it is not
+      // deleted — and it is reported, so "cleanup left it" never looks like "cleanup
+      // succeeded" to the caller.
+      retained.push({ path: draftPath, reason: 'unverified' });
+      continue;
+    }
+    let content: string;
     try {
-      const content = fs.readFileSync(draftPath, 'utf8');
-      const { frontmatter } = parseFrontmatter(content);
-      if (frontmatter && frontmatter.topic_id === topicId) {
-        deleteSessionNote(vaultPath, draftPath);
+      content = fs.readFileSync(draftPath, 'utf8');
+    } catch (err: unknown) {
+      // A listed draft that is already gone is the goal state, not a failure: a
+      // concurrent run — or the session that owned it — removed it between the
+      // caller's scan and this cleanup. `deleteSessionNote` already reports an
+      // absent target as deleted; this applies the same rule one step earlier.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         deleted.push(draftPath);
+      } else {
+        errors.push({ path: draftPath, error: err as Error });
+      }
+      continue;
+    }
+    try {
+      const parsedDraft = parseFrontmatter(content);
+      const { frontmatter } = parsedDraft;
+      if (parsedDraft.error !== undefined) {
+        // A checkpoint that became unparseable between the scan and this cleanup is a
+        // cleanup failure, not a retention: the documented outcome is the partial-
+        // failure channel ("manual cleanup may be needed"), not a notice that calls a
+        // damaged file "no longer a checkpoint".
+        errors.push({ path: draftPath, error: new Error(parsedDraft.error) });
+        continue;
+      }
+      // A listed path must still be a checkpoint of this topic. The historical
+      // re-scan got that guard from `getDrafts`' `DRAFT-S-*.md` filter, which an
+      // allow-list bypasses; without it a caller could name a completed session
+      // note and have it unlinked. A draft written without a `status` key stays
+      // eligible — the filename is what identifies a checkpoint there — but a note
+      // that says it is completed never is.
+      const isDraftFile = path.basename(draftPath).startsWith('DRAFT-S-') && draftPath.endsWith('.md');
+      if (!frontmatter || frontmatter.topic_id !== topicId || !isDraftFile || frontmatter.status === 'completed') {
+        retained.push({ path: draftPath, reason: 'not_a_draft' });
+        continue;
+      }
+      let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
+      const removed = deleteSessionNote(vaultPath, draftPath, expectedFingerprint, (reason) => {
+        skipReason = reason;
+      });
+      if (removed) {
+        deleted.push(draftPath);
+      } else {
+        retained.push({ path: draftPath, reason: skipReason ?? 'locked' });
       }
     } catch (err: unknown) {
       errors.push({ path: draftPath, error: err as Error });
     }
   }
 
-  return { deleted, errors };
+  return { deleted, errors, retained };
 }
 
 /**
@@ -1236,14 +1551,32 @@ function deleteTopicDrafts(vaultPath: string, topicId: string): { deleted: strin
  *
  * @param vaultPath - Vault root path
  * @param targetPath - Path to the session note or draft file
- * @returns Void
- * @remarks Validates that the target path does not escape `.palee/sessions/` directory.
+ * @param expectedFingerprint - Optional fingerprint of the complete note the caller consumed
+ * @param onSkip - Optional callback invoked with the skip reason when unlink is skipped
+ * @returns `true` when the target is gone (unlinked here, or already absent),
+ *   `false` when another live process holds its lock or its content no longer
+ *   matches `expectedFingerprint`
+ * @remarks Validates that the target path does not escape `.palee/sessions/` — before
+ * the lock is taken and again after it, so a directory component swapped while the
+ * acquisition parked the thread cannot redirect the unlink.
+ * The unlink runs under the target's lock — the same one `atomicWrite` on this file
+ * takes — so it cannot pull the file out from under a concurrent writer mid-rename
+ * (#565 P3-02). A live lock is not an error: like `clearActiveSession`, the unlink
+ * is skipped and the target left for whoever holds it, reported to the caller as
+ * not-deleted rather than thrown.
  * @example
  * ```typescript
- * deleteSessionNote('/vault', '/vault/.palee/sessions/DRAFT-S-1.md');
+ * if (!deleteSessionNote('/vault', '/vault/.palee/sessions/DRAFT-S-1.md')) {
+ *   console.warn('Draft was left in place; ask the caller’s reason channel why.');
+ * }
  * ```
  */
-function deleteSessionNote(vaultPath: string, targetPath: string): void {
+function deleteSessionNote(
+  vaultPath: string,
+  targetPath: string,
+  expectedFingerprint?: string,
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+): boolean {
   const sessionsDir = getSessionsDir(vaultPath);
   const resolvedSessions = fs.realpathSync(sessionsDir);
   let resolvedTarget: string;
@@ -1255,18 +1588,76 @@ function deleteSessionNote(vaultPath: string, targetPath: string): void {
     resolvedTarget = path.join(resolvedParent, path.basename(targetPath));
   }
 
-  // Boundary check: ensure target is within .palee/sessions/
-  if (!resolvedTarget.startsWith(resolvedSessions + path.sep) && resolvedTarget !== resolvedSessions) {
+  // Boundary check: ensure target is within .palee/sessions/. This is the storage
+  // layer's own predicate, so the unlink guard, `atomicWrite` and the lock key answer
+  // "is this the same note?" identically — a hand-rolled prefix test disagreed with
+  // them on Windows, where it refused a legitimately in-vault path whose spelling
+  // differs in case.
+  if (!isWithinVault(resolvedSessions, resolvedTarget)) {
     throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
   }
 
+  // The unlink takes the target's lock: a concurrent `atomicWrite` on this same
+  // file holds it across its temp-write and rename, and an unguarded unlink raced
+  // that rename — surfacing EPERM/EBUSY on Windows or deleting the file the writer
+  // was about to replace. Contentions yield like `clearActiveSession`/`resetHotMemory`:
+  // a live writer re-creating the target is exactly when deleting it is wrong.
+  const lock = new Lock(vaultPath, resolvedTarget);
+  let lockAcquired = false;
   try {
-    if (fs.existsSync(resolvedTarget)) {
-      fs.unlinkSync(resolvedTarget);
+    try {
+      lock.acquireSync();
+      lockAcquired = true;
+    } catch (err: unknown) {
+      if (!isConflictError(err)) throw err;
+      if ((err as { repairNeeded?: boolean }).repairNeeded === true) {
+        // The lock tree, not a writer, is the problem: an invalid directory, an
+        // unremovable entry, or residue that will not clear. There is no holder to
+        // yield to, so calling this "another process is writing" would be false and
+        // would hide a lock directory that needs repair — propagate it with its own
+        // diagnostic instead of a skip.
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`Lock repair needed: ${detail}`, { cause: err });
+      }
+      onSkip?.('locked');
+      return false;
     }
-  } catch (err: unknown) {
-    const e = err as { code?: string };
-    if (e.code !== 'ENOENT') throw err;
+    try {
+      // Re-assert containment now that the lock is held. Acquiring can park the
+      // thread (stale-lock recovery waits), and a directory component swapped for a
+      // junction during that window would make the unlink follow the link out of the
+      // sessions directory even though the pre-lock guard certified the old path.
+      // `atomicWrite` closes the same check-then-use seam the same way.
+      let reResolved: string;
+      try {
+        reResolved = fs.realpathSync(resolvedTarget);
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        return true; // Vanished while we waited: the goal state holds.
+      }
+      if (reResolved !== resolvedTarget || !isWithinVault(fs.realpathSync(sessionsDir), reResolved)) {
+        throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
+      }
+      // The lock serializes writers; the fingerprint protects a refresh that
+      // finished before we acquired it, including changes to the note's identity.
+      if (
+        expectedFingerprint !== undefined &&
+        computeFingerprint(fs.readFileSync(resolvedTarget, 'utf8')) !== expectedFingerprint
+      ) {
+        onSkip?.('fingerprint_mismatch');
+        return false;
+      }
+      fs.unlinkSync(resolvedTarget);
+      return true;
+    } catch (err: unknown) {
+      const e = err as { code?: string };
+      if (e.code !== 'ENOENT') throw err;
+      return true;
+    }
+  } finally {
+    if (lockAcquired) {
+      lock.release();
+    }
   }
 }
 
@@ -1294,5 +1685,6 @@ export {
   deleteTopicDrafts,
   deleteSessionNote,
   recoverDraft,
+  formatCheckpointMarker,
   MAX_HOT_WORDS,
 };

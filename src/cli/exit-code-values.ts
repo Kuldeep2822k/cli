@@ -14,7 +14,7 @@
 export const ExitCode = {
   /** Command completed successfully */
   Success: 0,
-  /** Partial failure: the note landed, but sub-items did not (roadmap skips, session cleanup) */
+  /** Partial failure: the note landed, but sub-items did not (roadmap skips, session cleanup errors) */
   PartialImport: 1,
   /** Invalid usage: missing/invalid arguments, unconfigured vault */
   Usage: 2,
