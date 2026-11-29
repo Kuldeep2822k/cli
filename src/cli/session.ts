@@ -30,6 +30,7 @@ import {
   clearActiveSession,
   getConsumedDraftPaths,
   hasCompletedSession,
+  formatCheckpointMarker,
 } from '../storage';
 import type { LoadedTopic } from '../storage';
 import { resolveTopicQuery } from './topic-query';
@@ -788,7 +789,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         : generateSessionId();
 
       const consumedDraftMarkers = topicDrafts
-        .map((draft) => `Draft checkpoint: ${path.basename(draft.path)} [fingerprint: ${draft.fingerprint}]`)
+        .map((draft) => formatCheckpointMarker(path.basename(draft.path), draft.fingerprint))
         .join('\n');
       const sessionPath = await writeSessionNote(vaultPath, {
         session_id: sessionId,
@@ -827,20 +828,24 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         process.exitCode = ExitCode.PartialImport;
       }
 
-      // A listed draft that is neither deleted nor errored was skipped: its target
-      // lock is held by a live writer, so the unlink yielded and left it for that
-      // writer (#565 P3-02). Saying nothing would read as "the cleanup succeeded"
-      // while a checkpoint the session just recorded as consumed is still on disk.
-      // This is a notice, not a failure — the session itself is recorded — so it
-      // never touches the exit code; the next recovery pass can retire the draft.
-      const deletedPaths = new Set(cleanupResult.deleted);
-      const erroredPaths = new Set(cleanupResult.errors.map((entry) => entry.path));
-      const retainedDraftNames = topicDrafts
-        .map((draft) => draft.path)
-        .filter((draftFullPath) => !deletedPaths.has(draftFullPath) && !erroredPaths.has(draftFullPath))
-        .map((draftFullPath) => path.basename(draftFullPath));
-      for (const name of retainedDraftNames) {
-        warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
+      // A listed draft that is neither deleted nor errored was skipped, and the
+      // storage helper reports which reason applies: its target lock is held by a
+      // live writer, its bytes changed after this session scanned it, or it is no
+      // longer a checkpoint of this topic. Naming the wrong cause would be worse
+      // than saying nothing — a learner told "locked" would go hunting for a process
+      // that does not exist. All three are notices, not failures: the session itself
+      // is recorded, so the exit code is untouched and a later pass can retire it.
+      for (const entry of cleanupResult.retained) {
+        const name = path.basename(entry.path);
+        if (entry.reason === 'locked') {
+          warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
+        } else if (entry.reason === 'fingerprint_mismatch') {
+          warn(`⚠ Draft ${name} changed after this session recorded it and was left in place.`);
+        } else if (entry.reason === 'unverified') {
+          warn(`⚠ Draft ${name} could not be verified against this session's scan and was left in place.`);
+        } else {
+          warn(`⚠ Draft ${name} is no longer a checkpoint of this topic and was left in place.`);
+        }
       }
 
       // Regenerate derived views
