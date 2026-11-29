@@ -82,10 +82,21 @@ Because a lock-skipped cleanup leaves a consumed checkpoint on disk past its own
 ### Negative / Tradeoffs
 
 - **Session note bodies now carry a hash line.** That is a user-visible change to a canonical artifact, and a hand-edited marker can only be *more* conservative (an exact versioned revision, or a heading-and-body match for legacy notes, is still required before a save is considered done), never less.
-- **A legacy note can still be duplicated.** Where the identity a note records cannot settle a refresh — a start derived from "now", because it was clamped or because the draft's own `started_at` is unusable — the retry prefers a duplicate session over a silently dropped refresh. Legacy notes are transitional; a versioned marker removes the ambiguity entirely.
-- **An explicit Save after a lock-skipped `session end` writes a second session.** The end note holds the consumption marker but not the notes, so Save stores them rather than reusing that note. That is a duplicate on purpose; the alternative is deleting the learner's writing.
 - **A held lock now costs a bounded wait per draft.** A live lock answers `ECONFLICT` immediately, and the Windows transient-handle retries cap at five attempts with 50→300 ms backoff, so the worst case per draft is under two seconds — paid synchronously, on the thread, with no progress output. The alternative (blocking until release) was rejected below.
 - **`getConsumedDraftPaths` scans every completed session note on each call**, from the `session end` path that uses it. That is one pass over a directory whose size is bounded by the learner's own history.
+
+### Accepted duplicate outcomes
+
+A retry writes a **new** session — rather than reusing one — in exactly these cases. Each is deliberate: the alternative is retiring a draft whose current contents are not stored anywhere, and a duplicate is recoverable where a lost draft is not.
+
+| Situation | Why reuse is refused |
+|---|---|
+| The note records a *different revision* of this draft | The checkpoint on disk is newer than what the note saved; it must be stored. |
+| The note records the matching revision but does **not** carry the notes (an `session end` marker) | The marker proves which revision was consumed, not that its body was copied; reusing it would delete the learner's writing. |
+| A legacy note, and the draft's `started_at` differs from the instant the note recorded | The draft was refreshed after the save; reusing the note would keep the old start time. |
+| A legacy note, and the start was derived from "now" (clamped, or an unusable `started_at`) while the note predates the draft's last write — or the draft's mtime is unreadable | There is no identity proof left: the instant is not stable across runs, and write order either contradicts the match or cannot be established. |
+
+Every other retry reuses its note. Legacy notes are transitional: a versioned marker removes all four ambiguities except the second, which is a property of `session end` rather than of the format.
 
 ## Alternatives Considered
 
