@@ -324,6 +324,15 @@ function entryExistsWithoutFollowing(p: string): boolean {
   }
 }
 
+/** Whether the recovery token still carries `nonce`, i.e. this attempt owns it. */
+function recoveryTokenIsOwned(recoveryPath: string, nonce: string): boolean {
+  try {
+    return fs.readFileSync(recoveryPath, 'utf8') === nonce;
+  } catch {
+    return false;
+  }
+}
+
 /** Resolves after `ms` milliseconds; the acquisition loop's backoff step. */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -515,9 +524,14 @@ async function acquireConfigLock(
       // displaces B's fresh lock.
       //
       // To prevent displacing a fresh lock, recovery takes an exclusive
-      // recovery token (`config.lock.recovery`). Under that token, it re-verifies
-      // that `lockPath` still exists and is still older than `staleMs`. Only
-      // the verified-stale lock is renamed aside.
+      // recovery token (`config.lock.recovery`) whose content is the taker's
+      // nonce. Under that token it re-verifies that `lockPath` is still older
+      // than `staleMs`, that it still owns the token, and — after the rename —
+      // that what it moved was still stale, handing a fresh entry back if not.
+      // The token itself is only ever cleared by quarantine, and a quarantine
+      // that turns out to hold someone else's re-created token is undone. Both
+      // destructive steps are therefore attributable and reversible; plain path
+      // checks alone would leave an unconditional rename/unlink racing them.
       const recoveryPath = `${lockPath}.recovery`;
       let recoveryFd: number;
       try {
@@ -533,13 +547,29 @@ async function acquireConfigLock(
           recCode === 'EEXIST' || (process.platform === 'win32' && (recCode === 'EPERM' || recCode === 'EBUSY'));
         if (!recContention) throw recErr;
         // Another command is currently performing recovery. If that recovery
-        // token is itself abandoned, clear it; otherwise back off and retry so
-        // we observe the winner's fresh lock.
+        // token is itself abandoned, clear it — by quarantine, not by unlink.
+        // A delete is a check-then-act on a pathname with no identity check: two
+        // waiters that both observed the same abandoned token can lift the name
+        // in either order, and the slower one would then delete the token the
+        // winner has just re-created, admitting two recoverers at once. Reading
+        // the nonce, moving the entry aside and re-reading it makes the move
+        // attributable, and a name that turns out to hold a different token by
+        // then is put back so its owner keeps the claim.
         const recoveryStaleMs = Math.min(CONFIG_LOCK_RECOVERY_STALE_MS, staleMs);
         try {
           const recMtime = fs.statSync(recoveryPath).mtimeMs;
           if (Date.now() - recMtime >= recoveryStaleMs) {
-            fs.unlinkSync(recoveryPath);
+            const observedToken = fs.readFileSync(recoveryPath, 'utf8');
+            const quarantinedToken = `${recoveryPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+            fs.renameSync(recoveryPath, quarantinedToken);
+            if (fs.readFileSync(quarantinedToken, 'utf8') !== observedToken) {
+              try {
+                // `link` refuses an occupied name, so a token re-created meanwhile
+                // is never clobbered by the restore either.
+                fs.linkSync(quarantinedToken, recoveryPath);
+                fs.unlinkSync(quarantinedToken);
+              } catch {}
+            }
           }
         } catch {}
         await sleep(backoffMs);
@@ -571,8 +601,31 @@ async function acquireConfigLock(
         if (Date.now() - freshStat.mtimeMs < staleMs) {
           // Renewed or re-created with a fresh mtime while waiting; do not steal.
           renewed = true;
+        } else if (!recoveryTokenIsOwned(recoveryPath, payload.nonce)) {
+          // This attempt's token was cleared as abandoned by another waiter,
+          // which is now in recovery itself; renaming the lock would race it.
+          retryAfterBackoff = true;
         } else {
-          fs.renameSync(lockPath, `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
+          // The rename carries no identity, so verify what it actually moved: a
+          // lock re-created between the stat above and this call is fresh, and
+          // displacing it is the failure this recovery exists to avoid. A fresh
+          // entry is handed back rather than left without a lock.
+          const quarantinedLock = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+          fs.renameSync(lockPath, quarantinedLock);
+          let movedFresh = false;
+          try {
+            movedFresh = Date.now() - fs.statSync(quarantinedLock).mtimeMs < staleMs;
+          } catch {}
+          if (movedFresh) {
+            try {
+              // `link` refuses an occupied name, so a third lock that appeared
+              // meanwhile is never clobbered; a displaced entry stays in
+              // quarantine for diagnosis.
+              fs.linkSync(quarantinedLock, lockPath);
+              fs.unlinkSync(quarantinedLock);
+            } catch {}
+            retryAfterBackoff = true;
+          }
         }
       } catch (freshErr: unknown) {
         // `ENOENT` is the expected race — released or stolen before our rename.
