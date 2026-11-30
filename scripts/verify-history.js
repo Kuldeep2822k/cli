@@ -8,8 +8,8 @@
 // item work: valid-review-fields.ts switched './diagnostic-value' to
 // '../../diagnostic-value'. Repairing it is therefore a split, not a revert —
 // keep './diagnostic-value' in the P3-10 commit and move the specifier switch
-// into the commit that creates src/diagnostic-value.ts (b391af1, the post-gate
-// chore re-landing the P3-12 neutral-module move).
+// into b8a8203, the P3-12 refactor that creates src/diagnostic-value.ts and
+// rewires its consumers onto it.
 // Opt-in locally because it runs one full typecheck per commit; CI runs it per
 // pull request over the merge-base range:
 //
