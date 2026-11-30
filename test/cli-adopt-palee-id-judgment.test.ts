@@ -112,6 +112,37 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     );
   });
 
+  test('the refusal sanitizes a bidi override carried inside the id value', () => {
+    // A composite `palee_id` reaches this message through `formatDiagnosticValue`,
+    // whose JSON rendering preserves U+202E (it escapes C0 only), and the value
+    // comes from the note, not from this run. YAML decodes the escape inside the
+    // double-quoted scalar, so the fixture holds a real override without putting
+    // one in this source.
+    const BIDI = '\u202e';
+    const noteWithBidi = [
+      '---',
+      'palee_id: {x: "\\u202eabc"}',
+      'palee_schema: 1',
+      'title: Bidi',
+      '---',
+      '',
+      '# Bidi',
+      '',
+    ].join('\n');
+    const { vaultDir, configDir } = freshVault({ 'bidi.md': noteWithBidi });
+    const before = fs.readFileSync(path.join(vaultDir, 'bidi.md'), 'utf8');
+
+    const result = runCLI(['adopt', 'bidi.md'], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(
+      result.stderr,
+      /has a palee_id that is not a usable string \(\{"x":"abc"\}\)/,
+      'the value stays readable once the override is removed'
+    );
+    assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'bidi.md'), 'utf8'), before, 'nothing was adopted');
+  });
+
   test('single-file adoption still refuses a genuinely adopted note as already adopted', () => {
     const { configDir } = freshVault({
       'real.md': ['---', 'palee_id: T-real-id', 'palee_schema: 1', 'title: Real', '---', '', '# Real', ''].join('\n'),
