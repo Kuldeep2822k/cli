@@ -111,7 +111,11 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
   let tmpVault: string;
 
   beforeEach(() => {
-    tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-meta-'));
+    // Canonicalize the temp root: on macOS `os.tmpdir()` is a symlink (`/var` →
+    // `/private/var`) and on Windows realpath can change case or expand an 8.3 name,
+    // so a vault path built from the raw mkdtemp result would never equal the paths
+    // `walkVault` returns (it realpaths internally).
+    tmpVault = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'palee-loader-meta-')));
   });
 
   afterEach(() => {
@@ -367,5 +371,65 @@ describe('Storage Loader metadata-only path (P3-06)', () => {
     const metaAgain = loadTopicMetadata(tmpVault);
     assert.strictEqual(metaAgain.length, 1);
     assert.ok(metaAgain[0] && !('content' in metaAgain[0]));
+  });
+
+  test('reads a frontmatter block across positive short reads', () => {
+    const notePath = path.join(tmpVault, 'T-shortreads.md');
+    fs.writeFileSync(
+      notePath,
+      '---\npalee_schema: 1\npalee_id: T-shortreads\ntitle: Short\ndifficulty: beginner\ntopic_mastery: 0\n---\nbody\n',
+      'utf8'
+    );
+
+    // A positive short read is legal and is not EOF: cap every read at two bytes, so
+    // the first window is `--`. Deciding the opening fence on that partial window
+    // reads the note as frontmatter-less and drops it.
+    const fsHolder = fs as unknown as Record<string, unknown>;
+    const originalReadSync = fs.readSync;
+    fsHolder.readSync = ((fd: number, buffer: Buffer, offset: number, length: number, position: number): number => {
+      return (originalReadSync as unknown as (...args: unknown[]) => number).call(
+        fs, fd, buffer, offset, Math.min(length, 2), position
+      );
+    }) as typeof fs.readSync;
+
+    try {
+      const topics = loadTopicMetadata(tmpVault);
+      assert.strictEqual(topics.length, 1, 'a short read must not hide the frontmatter');
+      assert.strictEqual(topics[0]?.palee_id, 'T-shortreads');
+    } finally {
+      fsHolder.readSync = originalReadSync;
+    }
+  });
+
+  test('bounds the slice by the opened file size, not the earlier stat', () => {
+    const notePath = path.join(tmpVault, 'T-stale-stat.md');
+    fs.writeFileSync(
+      notePath,
+      '---\npalee_schema: 1\npalee_id: T-stale-stat\ntitle: Stale\ndifficulty: beginner\ntopic_mastery: 0\n---\nbody\n',
+      'utf8'
+    );
+
+    // Under-report this note's size, as a stale stat (or a file replaced after the
+    // stat) would. The cap must be applied to the opened descriptor's size, or the
+    // slice stops inside the frontmatter and the note is skipped.
+    const fsHolder = fs as unknown as Record<string, unknown>;
+    const originalStatSync = fs.statSync;
+    fsHolder.statSync = ((target: unknown, ...rest: unknown[]): unknown => {
+      const real = (originalStatSync as unknown as (...args: unknown[]) => fs.Stats).call(fs, target, ...rest);
+      if (typeof target === 'string' && path.resolve(target) === path.resolve(notePath)) {
+        const stale = Object.create(real) as fs.Stats;
+        Object.defineProperty(stale, 'size', { value: 4 });
+        return stale;
+      }
+      return real;
+    }) as typeof fs.statSync;
+
+    try {
+      const topics = loadTopicMetadata(tmpVault);
+      assert.strictEqual(topics.length, 1, 'the opened file size must bound the slice');
+      assert.strictEqual(topics[0]?.palee_id, 'T-stale-stat');
+    } finally {
+      fsHolder.statSync = originalStatSync;
+    }
   });
 });
