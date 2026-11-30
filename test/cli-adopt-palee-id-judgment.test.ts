@@ -3,8 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
-import { PALEE_CMD, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { spawnSync } from 'node:child_process';
+import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 import { FileCache, loadTopics, type LoadedTopic } from '../src/storage';
 
@@ -20,27 +20,24 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
   });
 
   /**
-   * Runs the real CLI through the shared launch command (`PALEE_CMD`: the
+   * Runs the real CLI through the shared launch prefix (`PALEE_ARGV`: the
    * prebuilt dist entry normally, the TypeScript sources behind tsx under
    * coverage) with `PALEE_CONFIG_DIR` pointed at {@link configDir}; captures
    * exit status, stdout and stderr instead of throwing on a non-zero exit.
-   * Args containing glob/space characters are shell-quoted.
+   *
+   * The argv array is spawned directly, never through a shell: the vault and
+   * config paths are temp dirs this suite just created, and a shell would
+   * expand a `$` or `%` in one (or split it on a space) before the CLI saw it.
    */
   function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    try {
-      const escapedArgs = args.map((arg) => (/[*?[\]\s,]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg));
-      const stdout = execSync(`${PALEE_CMD} ${escapedArgs.join(' ')}`, {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-        timeout: CLI_SPAWN_TIMEOUT_MS,
-      });
-      return { status: 0, stdout, stderr: '' };
-    } catch (e: unknown) {
-      const err = e as { status?: number; stdout?: string; stderr?: string };
-      return { status: err.status ?? 1, stdout: err.stdout || '', stderr: err.stderr || '' };
-    }
+    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: CLI_SPAWN_TIMEOUT_MS,
+    });
+    return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   }
 
   /** Creates a fresh vault with the given relPath -> content files and points config at it. */
