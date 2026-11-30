@@ -744,6 +744,80 @@ describe('Tier 2: Boundary & Corner Cases', () => {
       assert.match(index.raw, /Total Sessions: 2/);
     });
 
+    test('B4.24: a consumed draft left by a lock-skipped end does not block a non-interactive start', async () => {
+      const topicId = 'T-noninteractive-consumed';
+      env.createTopics([topicId]);
+      env.run(['session', 'draft', '--topic', topicId]);
+      const [draftName] = env.listSessions().drafts;
+      assert.ok(draftName !== undefined);
+      const draftAbs = path.join(env.vaultDir, '.palee', 'sessions', draftName);
+
+      const lock = new Lock(env.vaultDir, draftAbs);
+      try {
+        await lock.acquire();
+        const endRes = env.run(['session', 'end', '--json', '--topic', topicId]);
+        assert.strictEqual(endRes.status, 0, `${endRes.stdout}${endRes.stderr}`);
+      } finally {
+        lock.release();
+      }
+      // The end recorded this checkpoint as consumed; cleanup skipped it while locked.
+      assert.deepStrictEqual(env.listSessions().drafts, [draftName]);
+
+      const startRes = env.run(['session', 'start', '--json', '--topic', topicId]);
+      assert.strictEqual(startRes.status, 0, `${startRes.stdout}${startRes.stderr}`);
+      const doc = JSON.parse(startRes.stdout) as { status: string };
+      assert.strictEqual(
+        doc.status,
+        'started',
+        'a draft a completed session already consumed must not block a non-interactive start'
+      );
+    });
+
+    test('B4.25: a draft refreshed after its end marker still blocks a non-interactive start', async () => {
+      const topicId = 'T-refreshed-marker';
+      env.createTopics([topicId]);
+      env.run(['session', 'draft', '--topic', topicId]);
+      const [draftName] = env.listSessions().drafts;
+      assert.ok(draftName !== undefined);
+      const draftAbs = path.join(env.vaultDir, '.palee', 'sessions', draftName);
+
+      // Refresh the draft's bytes: the revision a completed note recorded is no longer
+      // the revision on disk (what a lock-skipped cleanup retains as a mismatch).
+      fs.writeFileSync(
+        draftAbs,
+        fs.readFileSync(draftAbs, 'utf8').replace('Draft learning notes', 'Refreshed notes'),
+        'utf8'
+      );
+      const sessionId = 'S-20260101T000000-00000200';
+      fs.writeFileSync(
+        path.join(env.vaultDir, '.palee', 'sessions', `${sessionId}.md`),
+        [
+          '---',
+          'palee_schema: 1',
+          `session_id: ${sessionId}`,
+          `topic_id: ${topicId}`,
+          'started_at: "2026-01-01T00:00:00.000Z"',
+          'ended_at: "2026-01-01T00:05:00.000Z"',
+          'duration_minutes: 5',
+          'status: completed',
+          '---',
+          `# Session: ${sessionId}`,
+          '',
+          // Records a different revision than the one on disk.
+          `Draft checkpoint: ${draftName} [fingerprint: ${'0'.repeat(64)}]`,
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      const startRes = env.run(['session', 'start', '--json', '--topic', topicId]);
+      assert.strictEqual(startRes.status, 2, `${startRes.stdout}${startRes.stderr}`);
+      const doc = JSON.parse(startRes.stdout) as { status: string };
+      // The deciding assertion: a path-only match would call this consumed, but the
+      // recorded revision is not the one on disk, so the checkpoint is unconfirmed.
+      assert.strictEqual(doc.status, 'drafts_pending', 'a refreshed revision must still block');
+    });
+
     test('B4.7: interactive menu commits save for the first draft and resume for the second', async () => {
       env.createTopics(['T-mixed-first', 'T-mixed-second']);
       env.run(['session', 'draft', '--topic', 'T-mixed-first']);

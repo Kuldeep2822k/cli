@@ -30,6 +30,7 @@ import {
   writeActiveSession,
   clearActiveSession,
   getConsumedDraftPaths,
+  computeFingerprint,
   hasCompletedSession,
   formatCheckpointMarker,
 } from '../storage';
@@ -280,8 +281,35 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
     if (action === 'start') {
       const drafts = getDrafts(vaultPath);
+      // A draft that a completed session already records as consumed is resolved
+      // evidence — but only for the revision it actually recorded, so the scanned
+      // fingerprint is compared (the records form), never the path-only form: cleanup
+      // retains a draft whose bytes changed, and treating that as consumed would skip
+      // a checkpoint the learner still has to resolve. An unreadable draft proves
+      // nothing and stays unconfirmed.
+      const draftRecords: Array<{ path: string; fingerprint: string }> = [];
+      const unverifiableDrafts: string[] = [];
+      for (const draftPath of drafts) {
+        try {
+          draftRecords.push({
+            path: draftPath,
+            fingerprint: computeFingerprint(fs.readFileSync(draftPath, 'utf8')),
+          });
+        } catch {
+          unverifiableDrafts.push(draftPath);
+        }
+      }
+      const consumedDraftPaths = getConsumedDraftPaths(vaultPath, draftRecords);
+      const unconfirmedDraftCount = drafts.filter(
+        (draftPath) => unverifiableDrafts.includes(draftPath) || !consumedDraftPaths.has(draftPath)
+      ).length;
+      // The interactive menu still lists every draft, so a retained one can be
+      // retired there; only the non-interactive refusal is gated on "nothing left to
+      // confirm", so a completed session's leftover checkpoint cannot strand a start.
+      const draftsRequireAttention =
+        drafts.length > 0 && (options.interactive === true || unconfirmedDraftCount > 0);
 
-      if (drafts.length > 0) {
+      if (draftsRequireAttention) {
         if (jsonMode && !options.interactive) {
           console.log(JSON.stringify({
             status: 'drafts_pending',

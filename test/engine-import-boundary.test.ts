@@ -146,12 +146,53 @@ function collectViolations(
         ts.isStringLiteralLike(node.arguments[0])
       ) {
         report(node.arguments[0].text, node);
+      } else if (
+        // `import x = require('./engine/mastery')` is a real dependency too: a
+        // TypeScript external module reference, invisible to a bare `import` scan.
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        node.moduleReference.expression !== undefined &&
+        ts.isStringLiteralLike(node.moduleReference.expression)
+      ) {
+        report(node.moduleReference.expression.text, node);
       }
       ts.forEachChild(node, visit);
     };
     visit(source);
   }
   return violations;
+}
+
+/**
+ * True when `text` binds `formatDiagnosticValue` from the neutral diagnostic module.
+ *
+ * @remarks
+ * Parsed rather than matched: the declaration may be single-line or wrapped, and a
+ * comment or string that merely mentions the import must not satisfy the check.
+ */
+function importsNeutralDisplay(text: string): boolean {
+  const source = ts.createSourceFile('fixture.ts', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  return source.statements.some((statement) => {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) return false;
+    if (statement.moduleSpecifier.text !== '../diagnostic-value') return false;
+    const bindings = statement.importClause?.namedBindings;
+    return (
+      bindings !== undefined &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.some((element) => (element.propertyName ?? element.name).text === 'formatDiagnosticValue')
+    );
+  });
+}
+
+/** True when `text` imports anything from the validation layer. */
+function importsValidationLayer(text: string): boolean {
+  const source = ts.createSourceFile('fixture.ts', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  return source.statements.some(
+    (statement) =>
+      ts.isImportDeclaration(statement) &&
+      ts.isStringLiteralLike(statement.moduleSpecifier) &&
+      /(?:^|\/)validation\//.test(statement.moduleSpecifier.text)
+  );
 }
 
 describe('engine import boundary (P3-12, #565)', () => {
@@ -196,13 +237,18 @@ describe('engine import boundary (P3-12, #565)', () => {
       'formatDiagnosticValue must be exported from the neutral src/diagnostic-value.ts'
     );
     const sm2 = fs.readFileSync(path.join(root, 'src', 'engine', 'sm2.ts'), 'utf8');
+    // Parsed, not pattern-matched: `includes("from '../diagnostic-value'")` passed only
+    // for the single-line shape and could also be satisfied by a comment.
+    assert.ok(importsNeutralDisplay(sm2), 'src/engine/sm2.ts must bind formatDiagnosticValue from ../diagnostic-value');
+    assert.ok(!importsValidationLayer(sm2), 'src/engine/sm2.ts must not import from the validation layer');
+    // Both wrappings of the same declaration must satisfy the check.
     assert.ok(
-      !/from\s+['"][^'"]*validation\//.test(sm2),
-      'src/engine/sm2.ts must not import from the validation layer'
+      importsNeutralDisplay("import { formatDiagnosticValue } from '../diagnostic-value';"),
+      'the single-line import must be accepted'
     );
     assert.ok(
-      sm2.includes("from '../diagnostic-value'"),
-      'src/engine/sm2.ts must import formatDiagnosticValue from the neutral module'
+      importsNeutralDisplay("import {\n  formatDiagnosticValue,\n} from\n  '../diagnostic-value';"),
+      'the wrapped import must be accepted'
     );
   });
 
@@ -292,6 +338,21 @@ describe('engine import boundary (P3-12, #565)', () => {
     const violations = collectViolations([dynamic, trailing], ENGINE_ALLOWED, 'the engine layer');
     assert.strictEqual(violations.length, 1, 'only the real dynamic import is a dependency');
     assert.ok(violations[0]?.includes('valid-hot-memory'), `got: ${String(violations[0])}`);
+  });
+
+  test('the neutral guard sees an import-equals dependency on the engine', () => {
+    // `import x = require('./engine/sm2')` is a TypeScript external module reference:
+    // a real dependency that a bare `import ... from` scan cannot see.
+    const fixture: SourceFile = {
+      rel: 'src/diagnostic-value.ts',
+      text: "import sm2 = require('./engine/sm2');",
+    };
+    const violations = collectViolations([fixture], NEUTRAL_ALLOWED, 'the neutral diagnostic module');
+    assert.strictEqual(violations.length, 1, 'an import-equals dependency must be flagged');
+    assert.ok(
+      violations[0]?.includes('src/diagnostic-value.ts') && violations[0]?.includes('src/engine'),
+      `the violation must name the file and the engine layer, got: ${String(violations[0])}`
+    );
   });
 
   test('the neutral-module guard still fires on an engine back-import', () => {
