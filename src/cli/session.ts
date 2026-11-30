@@ -31,6 +31,7 @@ import {
   clearActiveSession,
   getConsumedDraftPaths,
   hasCompletedSession,
+  formatCheckpointMarker,
 } from '../storage';
 import type { LoadedTopic } from '../storage';
 import { resolveTopicQuery } from './topic-query';
@@ -349,49 +350,66 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
         const unresolvedDrafts: string[] = [];
         let lockSkipped = false;
-        for (const draftPath of drafts) {
-          const draftName = path.basename(draftPath);
-          if (inputExhausted) {
-            unresolvedDrafts.push(draftName);
-            continue;
+        let fingerprintSkipped = false;
+        let stdinInterrupted = false;
+        try {
+          for (const draftPath of drafts) {
+            const draftName = path.basename(draftPath);
+            if (inputExhausted) {
+              unresolvedDrafts.push(draftName);
+              stdinInterrupted = true;
+              continue;
+            }
+            note(`\nDraft: ${draftName}`);
+            let recoveryAction: DraftRecoveryAction | null = null;
+            while (!recoveryAction) {
+              const answer = await question('[R]esume  [S]ave as session  [D]iscard  [I]gnore: ');
+              if (answer === null) break;
+              const trimmed = answer.trim().toLowerCase();
+              if (trimmed === 'r') recoveryAction = 'resume';
+              else if (trimmed === 's') recoveryAction = 'save';
+              else if (trimmed === 'd') recoveryAction = 'discard';
+              else if (trimmed === 'i') recoveryAction = 'ignore';
+            }
+            if (!recoveryAction) {
+              unresolvedDrafts.push(draftName);
+              stdinInterrupted = true;
+              continue;
+            }
+            let skipReason: 'locked' | 'fingerprint_mismatch' | null = null;
+            const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction, (reason) => {
+              skipReason = reason;
+            });
+            if (!resolved) {
+              // A discard or save whose unlink was skipped (either because the
+              // target lock is held by a live writer or because the draft changed
+              // after `save` read its snapshot) leaves the draft in place: it
+              // stays unresolved for this run, because starting a session on top
+              // of it would contradict the choice just made.
+              unresolvedDrafts.push(draftName);
+              if (skipReason === 'fingerprint_mismatch') {
+                fingerprintSkipped = true;
+              } else if (skipReason === 'locked') {
+                lockSkipped = true;
+              }
+            }
           }
-          note(`\nDraft: ${draftName}`);
-          let recoveryAction: DraftRecoveryAction | null = null;
-          while (!recoveryAction) {
-            const answer = await question('[R]esume  [S]ave as session  [D]iscard  [I]gnore: ');
-            if (answer === null) break;
-            const trimmed = answer.trim().toLowerCase();
-            if (trimmed === 'r') recoveryAction = 'resume';
-            else if (trimmed === 's') recoveryAction = 'save';
-            else if (trimmed === 'd') recoveryAction = 'discard';
-            else if (trimmed === 'i') recoveryAction = 'ignore';
-          }
-          if (!recoveryAction) {
-            unresolvedDrafts.push(draftName);
-            continue;
-          }
-          const resolved = await recoverDraft(vaultPath, draftPath, recoveryAction);
-          if (!resolved) {
-            // A discard or save whose unlink was skipped (the target lock is
-            // held by a live writer) leaves the draft in place: it stays
-            // unresolved for this run, because starting a session on top of it
-            // would contradict the choice just made. The next interactive
-            // start offers the menu again once the holder is done.
-            unresolvedDrafts.push(draftName);
-            lockSkipped = true;
-          }
+        } finally {
+          // Close the prompt even when a recovery action throws — an unclosed
+          // readline interface holds stdin and leaves the terminal waiting.
+          rl.close();
         }
-        rl.close();
 
         if (unresolvedDrafts.length > 0) {
           // An unanswered menu is the condition the non-interactive path above
           // already refuses with exit 2: the checkpoints are neither resolved
           // nor discarded, so no session may start on top of them. A discard
-          // or save skipped by a held target lock lands here for the same
-          // reason — the draft was left for its holder, not resolved.
+          // or save skipped by a held target lock or a concurrent draft update
+          // lands here for the same reason — the draft was kept on disk, not resolved.
           const reasons: string[] = [];
           if (lockSkipped) reasons.push('a locked draft was left for its holder');
-          if (inputExhausted) reasons.push('stdin closed');
+          if (fingerprintSkipped) reasons.push('a draft changed during save and was kept on disk');
+          if (stdinInterrupted) reasons.push('stdin closed');
           const why = `Draft recovery was not completed${reasons.length > 0 ? ` (${reasons.join('; ')})` : ''}.`;
           if (jsonMode) {
             console.error(JSON.stringify({
@@ -687,12 +705,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // 3-tier timestamp recovery algorithm
       // Tier 1: Check draft checkpoints for earliest started_at
       const topicDrafts = getTopicDrafts(vaultPath, topicId);
+      const consumedDrafts = getConsumedDraftPaths(vaultPath, topicDrafts);
       const matchingDrafts = topicDrafts.filter((d) => {
-        if (!d.started_at) return false;
+        if (consumedDrafts.has(d.path) || !d.started_at) return false;
         const t = new Date(d.started_at).getTime();
         return !Number.isNaN(t) && t <= nowTime + 60000;
       });
-      const consumedDrafts = getConsumedDraftPaths(vaultPath, topicDrafts.map((draft) => draft.path));
       // A draft recorded as consumed by a completed session normally means that
       // session already ended — ending again would re-record it, so refuse
       // (#442 bug 2). But a draft whose cleanup was skipped because its target
@@ -700,7 +718,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // resolved interactively into a genuinely new session; while the
       // active-session marker names this topic, that new session is real and
       // must be allowed to end — consuming the draft into its own note.
-      if (consumedDrafts.size > 0 && activeSession?.topic_id !== topicId) {
+      const unconsumedDrafts = topicDrafts.filter((draft) => !consumedDrafts.has(draft.path));
+      // A consumed checkpoint alone is evidence of an already-ended session, but
+      // a newer unconsumed checkpoint is evidence of a new draft-only session.
+      if (consumedDrafts.size > 0 && unconsumedDrafts.length === 0 && activeSession?.topic_id !== topicId) {
         reportNoActiveSession(jsonMode);
         return;
       }
@@ -774,7 +795,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         : generateSessionId();
 
       const consumedDraftMarkers = topicDrafts
-        .map((draft) => `Draft checkpoint: ${path.basename(draft.path)}`)
+        .map((draft) => formatCheckpointMarker(path.basename(draft.path), draft.fingerprint))
         .join('\n');
       const sessionPath = await writeSessionNote(vaultPath, {
         session_id: sessionId,
@@ -790,7 +811,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // created after that scan (a concurrent `session draft`) was never consumed by
       // this session and must survive for the session that holds it. Re-scanning the
       // directory at delete time would destroy it.
-      const cleanupResult = deleteTopicDrafts(vaultPath, topicId, topicDrafts.map((draft) => draft.path));
+      const cleanupResult = deleteTopicDrafts(
+        vaultPath,
+        topicId,
+        topicDrafts.map((draft) => draft.path),
+        new Map(topicDrafts.map((draft) => [draft.path, draft.fingerprint]))
+      );
 
       // #442 (bug 3): deleting draft checkpoints silently looked like data loss. Report
       // each consumed draft so the draft -> session transition is explicit. In machine
@@ -805,7 +831,38 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       if (cleanupResult.errors.length > 0) {
         warn(`⚠ Warning: Failed to clean up ${cleanupResult.errors.length} draft(s) — manual cleanup may be needed.`);
+        // Name each one: the summary says how many, never which. The diagnostic comes
+        // from the failure itself (a parser message, an fs code, or the lock repair
+        // text), and both halves are sanitized because a draft filename and an error
+        // message can carry terminal control sequences.
+        for (const entry of cleanupResult.errors) {
+          const failedName = sanitizeForDisplay(path.basename(entry.path));
+          const diagnostic = sanitizeMultilineForDisplay(entry.error.message);
+          warn(`⚠ Draft ${failedName} could not be cleaned up: ${diagnostic}`);
+        }
         process.exitCode = ExitCode.PartialImport;
+      }
+
+      // A listed draft that is neither deleted nor errored was skipped, and the
+      // storage helper reports which reason applies: its target lock is held by a
+      // live writer, its bytes changed after this session scanned it, or it is no
+      // longer a checkpoint of this topic. Naming the wrong cause would be worse
+      // than saying nothing — a learner told "locked" would go hunting for a process
+      // that does not exist. All three are notices, not failures: the session itself
+      // is recorded, so the exit code is untouched and a later pass can retire it.
+      for (const entry of cleanupResult.retained) {
+        // A draft filename comes from the vault, so it is sanitized before it reaches
+        // a terminal — the same guard every other learner-facing string uses.
+        const name = sanitizeForDisplay(path.basename(entry.path));
+        if (entry.reason === 'locked') {
+          warn(`⚠ Draft ${name} is locked by another process and was left in place.`);
+        } else if (entry.reason === 'fingerprint_mismatch') {
+          warn(`⚠ Draft ${name} changed after this session recorded it and was left in place.`);
+        } else if (entry.reason === 'unverified') {
+          warn(`⚠ Draft ${name} could not be verified against this session's scan and was left in place.`);
+        } else {
+          warn(`⚠ Draft ${name} is no longer a checkpoint of this topic and was left in place.`);
+        }
       }
 
       // Regenerate derived views

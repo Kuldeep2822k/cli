@@ -44,6 +44,7 @@ import {
   deleteTopicDrafts,
   deleteSessionNote,
   recoverDraft,
+  formatCheckpointMarker,
   MAX_HOT_WORDS,
 } from './memory';
 import {
@@ -135,6 +136,7 @@ export {
   deleteTopicDrafts,
   deleteSessionNote,
   recoverDraft,
+  formatCheckpointMarker,
   MAX_HOT_WORDS,
 };
 
