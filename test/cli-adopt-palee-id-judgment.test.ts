@@ -63,6 +63,15 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
    */
   const REPAIR = /Repair: make `palee_id` a non-empty string or delete the key, then re-run `palee adopt`\./;
 
+  /**
+   * The reversal's repair path. `adopt --undo` names the command that met the
+   * condition, because adoption's advice is a dead end there: correcting the id
+   * makes `adopt` refuse the note as already adopted, and deleting the key
+   * leaves `--undo` no note to select.
+   */
+  const UNDO_REPAIR =
+    /Repair: make `palee_id` a non-empty string, then re-run `palee adopt --undo` with the same target\./;
+
   test('single-file adoption refuses a numeric palee_id with the shared repair path, never "already adopted"', () => {
     const { vaultDir, configDir } = freshVault({ 'numeric.md': NUMERIC_NOTE });
     const before = fs.readFileSync(path.join(vaultDir, 'numeric.md'), 'utf8');
@@ -171,7 +180,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
       const undo = runCLI(['adopt', '--all', '--undo', '--verbose', '--yes'], configDir);
       assert.strictEqual(undo.status, 0, `${undo.stdout}${undo.stderr}`);
       assert.match(undo.stdout, /Unusable palee_id:\s+1 notes/);
-      assert.match(undo.stdout, REPAIR);
+      assert.match(undo.stdout, UNDO_REPAIR);
       assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'falsy.md'), 'utf8'), before, '--undo leaves it alone too');
     });
 
@@ -233,14 +242,14 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     );
   });
 
-  test('batch --undo reports the same repair path for an unusable id and leaves the note alone', () => {
+  test('batch --undo names the reversal\'s repair path for an unusable id and leaves the note alone', () => {
     const { vaultDir, configDir } = freshVault({ 'numeric.md': NUMERIC_NOTE });
     const before = fs.readFileSync(path.join(vaultDir, 'numeric.md'), 'utf8');
 
     const result = runCLI(['adopt', '--all', '--undo', '--verbose', '--yes'], configDir);
     assert.strictEqual(result.status, 0, `${result.stdout}${result.stderr}`);
     assert.match(result.stdout, /Unusable palee_id:\s+1 notes/);
-    assert.match(result.stdout, REPAIR, 'reversal names the one repair path the adopt scans print');
+    assert.match(result.stdout, UNDO_REPAIR, 'reversal names its own repair path, not adoption\'s');
     assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'numeric.md'), 'utf8'), before);
   });
 

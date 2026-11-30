@@ -40,7 +40,7 @@ import { PALEE_OWNED_KEYS } from '../engine/topic-scaffold';
 // P3-13 (#565): the "is this adopted" judgment is the engine's shared predicate —
 // the same one `loadTopics` and the adopt scans apply — so reversal cannot drift
 // from them, and its reports name the one repair path they all print.
-import { INVALID_PALEE_ID_REPAIR, isValidPaleeId } from '../engine/tier0-hygiene';
+import { INVALID_PALEE_ID_UNDO_REPAIR, isValidPaleeId } from '../engine/tier0-hygiene';
 import { AdoptOptions } from '../types';
 
 /** The display title `adopt` minted but does not own; removed only on request. */
@@ -695,7 +695,7 @@ async function adoptUndoCommand(targetPath?: string, options: AdoptOptions = {})
           console.log(
             '  Note: its `palee_id` is not a usable topic id, so it was left exactly as it is.'
           );
-          console.log(`  → ${INVALID_PALEE_ID_REPAIR}`);
+          console.log(`  → ${INVALID_PALEE_ID_UNDO_REPAIR}`);
         }
         return;
       }
@@ -908,8 +908,9 @@ async function adoptUndoCommand(targetPath?: string, options: AdoptOptions = {})
       console.log(
         `Unusable palee_id:  ${unusableId.length} notes (not a topic id; left alone, not rewritten)`
       );
-      // P3-13: the same repair path the adopt scans print for this condition.
-      console.log(`  → ${INVALID_PALEE_ID_REPAIR}`);
+      // P3-13: the reversal's own repair path — adoption's advice would send
+      // the learner back to `adopt`, which refuses the note once the id is fixed.
+      console.log(`  → ${INVALID_PALEE_ID_UNDO_REPAIR}`);
     }
     if (orphanOwnedKeys.length > 0) {
       console.log(
