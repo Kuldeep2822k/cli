@@ -104,20 +104,15 @@ function resolvesTo(fromRel: string, specifier: string): string {
 }
 
 /**
- * Relative import specifiers on one source line. `from '...'` is matched
- * anywhere in the line so multi-line import blocks (`} from '../types';`)
- * and `export ... from` re-exports are covered; bare side-effect
- * `import '...'` is covered too. Comment-looking lines are prose, not
- * imports, and are skipped so a doc mention cannot cry wolf.
+ * Relative specifiers in complete import/re-export declarations.
+ *
+ * @remarks
+ * `\s+` spans newlines, so a declaration may wrap its specifier onto the next line
+ * (`from` at end of one line, the quoted target on the next) — a legal formatting the
+ * old per-line scan missed entirely. Bare side-effect `import '...'` and
+ * `export ... from '...'` are matched too.
  */
-function relativeSpecifiers(line: string): string[] {
-  const trimmed = line.trim();
-  if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return [];
-  const matches = [
-    ...trimmed.matchAll(/from\s+['"](\.[^'"]*)['"]|import\s+['"](\.[^'"]*)['"]/g),
-  ];
-  return matches.map((m) => m[1] ?? m[2] ?? '');
-}
+const SPECIFIER_PATTERN = /(?:from|import)\s+['"](\.[^'"]*)['"]/g;
 
 /**
  * Every relative import in `files` that does not resolve into `allowed`,
@@ -130,17 +125,21 @@ function collectViolations(
 ): string[] {
   const violations: string[] = [];
   for (const { rel, text } of files) {
-    const lines = text.split(/\r?\n/);
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index];
-      assert.ok(line !== undefined);
-      for (const specifier of relativeSpecifiers(line)) {
-        const resolved = resolvesTo(rel, specifier);
-        if (allowed(resolved)) continue;
-        violations.push(
-          `${rel}:${index + 1} imports '${specifier}' (resolves to ${resolved}) outside ${label}`
-        );
-      }
+    for (const match of text.matchAll(SPECIFIER_PATTERN)) {
+      const specifier = match[1] ?? '';
+      const offset = match.index ?? 0;
+      const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+      const lineEnd = text.indexOf('\n', lineStart);
+      const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd).trim();
+      // Comment-looking lines are prose, not imports, and are skipped so a doc
+      // mention cannot cry wolf — the same rule the per-line scan applied.
+      if (line.startsWith('//') || line.startsWith('*') || line.startsWith('/*')) continue;
+      const resolved = resolvesTo(rel, specifier);
+      if (allowed(resolved)) continue;
+      const lineNumber = text.slice(0, offset).split('\n').length;
+      violations.push(
+        `${rel}:${lineNumber} imports '${specifier}' (resolves to ${resolved}) outside ${label}`
+      );
     }
   }
   return violations;
@@ -212,6 +211,30 @@ describe('engine import boundary (P3-12, #565)', () => {
     assert.ok(
       violations[0].includes('src/engine/sm2.ts') && violations[0].includes('src/validation'),
       `the violation must name the file and the layer, got: ${String(violations[0])}`
+    );
+  });
+
+  test('the guard scans a declaration whose specifier wraps to the next line', () => {
+    // Legal formatting: `from` at the end of a line, the quoted target on the next.
+    // The per-line scan saw neither half as an import, so the boundary could be
+    // crossed by formatting alone.
+    const forbidden: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: "import { formatDiagnosticValue } from\n  '../validation/rules/diagnostic-value';",
+    };
+    const violations = collectViolations([forbidden], ENGINE_ALLOWED, 'the engine layer');
+    assert.strictEqual(violations.length, 1, 'a wrapped forbidden import must still be flagged');
+    assert.ok(violations[0]?.includes('src/validation'), 'the violation must name the layer');
+
+    // The same wrap for an allowed (neutral-module) import must stay silent.
+    const legal: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: "import {\n  formatDiagnosticValue,\n} from\n  '../diagnostic-value';",
+    };
+    assert.deepStrictEqual(
+      collectViolations([legal], ENGINE_ALLOWED, 'the engine layer'),
+      [],
+      'a wrapped legal import must stay allowed'
     );
   });
 
