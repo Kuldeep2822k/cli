@@ -314,6 +314,16 @@ function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
   }
 }
 
+/** Whether a directory entry exists at `p`, without following a symlink. */
+function entryExistsWithoutFollowing(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Resolves after `ms` milliseconds; the acquisition loop's backoff step. */
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -487,9 +497,12 @@ async function acquireConfigLock(
         if (!transientPathDenial) throw e;
         await sleep(backoffMs);
         backoffMs = Math.min(backoffMs * 2, 100);
-      } else if (transientCreateDenial) {
-        // A transient creation denial with no entry to stat: back off, or a
-        // persistent denial would burn the whole budget at full CPU.
+      } else if (transientCreateDenial || entryExistsWithoutFollowing(lockPath)) {
+        // Back off before retrying. A transient creation denial has no entry to
+        // stat, and a dangling symlink at the lock pathname makes `wx` refuse with
+        // `EEXIST` while this `statSync` follows the link and reports `ENOENT`:
+        // both leave an entry in place, so retrying without a pause would spin at
+        // full CPU for the whole budget.
         await sleep(backoffMs);
         backoffMs = Math.min(backoffMs * 2, 100);
       }
@@ -544,9 +557,10 @@ async function acquireConfigLock(
         try {
           fs.closeSync(recoveryFd);
         } catch {}
-        try {
-          fs.unlinkSync(recoveryPath);
-        } catch {}
+        // Leave the entry in place. The nonce that would prove ownership never
+        // landed, so a token this attempt opened and then lost to a stale clear
+        // may already belong to another command, and unlinking by name would
+        // delete theirs. An abandoned token is cleared by the recovery-stale path.
         throw asError(tokenErr);
       }
 
