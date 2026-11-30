@@ -83,6 +83,25 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     );
   });
 
+  test('the single-file refusal sanitizes the path it echoes back', () => {
+    // U+202E is legal in a filename and in argv on every platform this suite
+    // runs on, and it reaches stderr only through this message — the refusal is
+    // the one adopt path that names the note without writing it. Every
+    // neighbouring refusal passes its path through `sanitizePathForDisplay`.
+    const BIDI = '\u202e';
+    const { vaultDir, configDir } = freshVault({ [`unsafe${BIDI}note.md`]: NUMERIC_NOTE });
+
+    const result = runCLI(['adopt', `unsafe${BIDI}note.md`], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(result.stderr, /unsafenote\.md has a palee_id that is not a usable string \(12345\)/);
+    assert.strictEqual(
+      fs.readFileSync(path.join(vaultDir, `unsafe${BIDI}note.md`), 'utf8'),
+      NUMERIC_NOTE,
+      'nothing was adopted'
+    );
+  });
+
   test('single-file adoption still refuses a genuinely adopted note as already adopted', () => {
     const { configDir } = freshVault({
       'real.md': ['---', 'palee_id: T-real-id', 'palee_schema: 1', 'title: Real', '---', '', '# Real', ''].join('\n'),
