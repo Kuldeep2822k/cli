@@ -287,6 +287,23 @@ interface ConfigLock {
 }
 
 /**
+ * Reads a file only when `p` is a regular file. The lock and token names are
+ * predictable and live in a directory another local principal may write, so a
+ * FIFO or device placed at one of them would block a `readFileSync` forever —
+ * including on the conflict path, which must return a timeout error. `lstat`
+ * refuses symlinks without following them, and a non-regular entry is reported
+ * as unreadable rather than opened.
+ */
+function readRegularFile(p: string): string | null {
+  try {
+    if (!fs.lstatSync(p).isFile()) return null;
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Reads a lock file's payload, or `null` when it is missing, empty, or not the
  * JSON shape an acquisition writes. An unreadable lock is still stealable via
  * its mtime; the `null` only matters to `release`, which never unlinks what it
@@ -294,13 +311,9 @@ interface ConfigLock {
  */
 function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
   try {
-    // Never read through an entry that is not a regular file. The pathname is
-    // predictable and lives in a directory another local principal may write, so
-    // a FIFO or device placed here would block this read forever — the conflict
-    // path calls it while trying to return a timeout — and a symlink would point
-    // the read at an unrelated file. `lstat` refuses both without following them.
-    if (!fs.lstatSync(lockPath).isFile()) return null;
-    const parsed: unknown = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const text = readRegularFile(lockPath);
+    if (text === null) return null;
+    const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const candidate = parsed as ConfigLockPayload;
     if (typeof candidate.nonce !== 'string') return null;
@@ -326,11 +339,7 @@ function entryExistsWithoutFollowing(p: string): boolean {
 
 /** Whether the recovery token still carries `nonce`, i.e. this attempt owns it. */
 function recoveryTokenIsOwned(recoveryPath: string, nonce: string): boolean {
-  try {
-    return fs.readFileSync(recoveryPath, 'utf8') === nonce;
-  } catch {
-    return false;
-  }
+  return readRegularFile(recoveryPath) === nonce;
 }
 
 /** Resolves after `ms` milliseconds; the acquisition loop's backoff step. */
@@ -558,11 +567,14 @@ async function acquireConfigLock(
         const recoveryStaleMs = Math.min(CONFIG_LOCK_RECOVERY_STALE_MS, staleMs);
         try {
           const recMtime = fs.statSync(recoveryPath).mtimeMs;
-          if (Date.now() - recMtime >= recoveryStaleMs) {
-            const observedToken = fs.readFileSync(recoveryPath, 'utf8');
+          // A non-regular entry is left alone: the token is only cleared when its
+          // contents can be read, so a planted FIFO cannot make this path block.
+          const observedToken =
+            Date.now() - recMtime >= recoveryStaleMs ? readRegularFile(recoveryPath) : null;
+          if (observedToken !== null) {
             const quarantinedToken = `${recoveryPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
             fs.renameSync(recoveryPath, quarantinedToken);
-            if (fs.readFileSync(quarantinedToken, 'utf8') !== observedToken) {
+            if (readRegularFile(quarantinedToken) !== observedToken) {
               try {
                 // `link` refuses an occupied name, so a token re-created meanwhile
                 // is never clobbered by the restore either.
