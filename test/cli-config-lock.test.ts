@@ -178,15 +178,30 @@ describe('config lock semantics (in process)', () => {
     const recoveryPath = `${lockPath}.recovery`;
     fs.writeFileSync(recoveryPath, '', 'utf8');
 
-    setTimeout(() => {
+    // The token belongs to a foreign holder and is fresh — younger than the
+    // effective 100 ms recovery-stale window — so acquisition cannot clear it
+    // itself and must wait for this timer. Recording when the timer runs is what
+    // makes the test falsifiable: an implementation that ignored the token would
+    // steal the stale lock and return before the timer ever fired.
+    let tokenRemovedAt: number | null = null;
+    const timer = setTimeout(() => {
+      tokenRemovedAt = Date.now();
       try {
         fs.unlinkSync(recoveryPath);
       } catch {}
     }, 50);
 
-    const result = await withConfigLock(() => 'recovered', { staleMs: 100 });
-    assert.strictEqual(result, 'recovered');
-    assert.ok(!fs.existsSync(recoveryPath), 'the recovery token must be cleaned up');
+    try {
+      const result = await withConfigLock(() => 'recovered', { staleMs: 100 });
+      const completedAt = Date.now();
+      assert.strictEqual(result, 'recovered');
+      const removedAt = tokenRemovedAt;
+      assert.ok(removedAt !== null, 'acquisition must have waited for the foreign recovery token');
+      assert.ok(removedAt <= completedAt, 'the token was removed before acquisition returned');
+      assert.ok(!fs.existsSync(recoveryPath), 'the recovery token must be cleaned up');
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   test('stale recovery cleans up an abandoned recovery token', async () => {

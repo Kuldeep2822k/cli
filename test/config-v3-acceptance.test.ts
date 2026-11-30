@@ -57,7 +57,15 @@ function writeObservation(id: string, passed: boolean, data: ObservationData): v
     config_directory: path.dirname(getConfigPath()),
     ...data,
   };
-  fs.writeFileSync(path.join(directory, `${id}.json`), JSON.stringify(record, null, 2), { flag: 'wx' });
+  // Replace rather than create-exclusively. The observation directory is
+  // operator-configured through `PALEE_V3_OBSERVATIONS_DIR` and can be reused
+  // across runs; an `wx` collision on a record the previous run left behind would
+  // fail here and be swallowed, leaving a stale record that looks current. A
+  // pid-scoped temp file plus rename replaces it atomically instead.
+  const target = path.join(directory, `${id}.json`);
+  const staging = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(staging, JSON.stringify(record, null, 2), 'utf8');
+  fs.renameSync(staging, target);
 }
 
 async function observed(
@@ -82,8 +90,10 @@ async function observed(
         data = { error: failure, collection_error: String(collectError) };
       }
       writeObservation(id, passed, data);
-    } catch {
-      // Observation recording must never mask the acceptance assertion.
+    } catch (recordError: unknown) {
+      // Recording must never mask the acceptance assertion, but staying silent
+      // would hide a missing or stale record from whoever reads these.
+      console.warn(`warning: could not record acceptance observation '${id}': ${String(recordError)}`);
     }
   }
 }
@@ -249,6 +259,8 @@ interface LockHarness {
   opens: number;
   writeAttempts: number;
   dateNowCalls: number;
+  /** Monotonic-clock reads: the wait budget is measured on `process.hrtime`. */
+  hrtimeCalls: number;
   setTimeoutCalls: number;
   restore(): void;
 }
@@ -259,6 +271,7 @@ function traceLock(faults: LockFaults, options: { fakeClock?: number } = {}): Lo
   const realWrite = fs.writeSync as unknown as (...args: unknown[]) => number;
   const realClose = fs.closeSync;
   const realNow = Date.now;
+  const realHrtimeBigint = process.hrtime.bigint;
   const realSetTimeout = globalThis.setTimeout;
   const owned = new Set<number>();
   const events: string[] = [];
@@ -275,6 +288,7 @@ function traceLock(faults: LockFaults, options: { fakeClock?: number } = {}): Lo
     opens: 0,
     writeAttempts: 0,
     dateNowCalls: 0,
+    hrtimeCalls: 0,
     setTimeoutCalls: 0,
     restore: () => {},
   };
@@ -350,6 +364,13 @@ function traceLock(faults: LockFaults, options: { fakeClock?: number } = {}): Lo
       }
       return realSetTimeout(callback, ms, ...args);
     }) as unknown as typeof setTimeout),
+    // The lock-wait budget is measured on the monotonic clock, so the fake clock
+    // has to drive that reading too: comparing a real nanosecond reading against
+    // a fake budget would never reach the deadline these cases assert.
+    replace(process.hrtime, 'bigint', (() => {
+      harness.hrtimeCalls += 1;
+      return clock.fake ? BigInt(Math.ceil(clock.now)) * 1_000_000n : realHrtimeBigint();
+    }) as typeof process.hrtime.bigint),
   ];
 
   harness.restore = () => {
@@ -464,7 +485,9 @@ describe('config V3 acceptance', () => {
       const parsed = JSON.parse(actual.toString('utf8')) as PaleeConfig;
       assert.equal(parsed.aiProvider, seed.aiProvider);
       assert.equal(parsed.model, seed.model);
-      assert.ok(harness.events.indexOf('fsync') < harness.events.indexOf('close-complete'));
+      const fsyncAt = harness.events.indexOf('fsync');
+      assert.ok(fsyncAt >= 0, 'the save must fsync the temp file');
+      assert.ok(fsyncAt < harness.events.indexOf('close-complete'), 'fsync must complete before the descriptor closes');
       assert.ok(harness.events.indexOf('close-complete') < harness.events.indexOf('publish'));
       assert.equal(networkCalls, 0);
     });
@@ -665,9 +688,13 @@ describe('config V3 acceptance', () => {
     fs.writeFileSync(tempPath, marker, 'utf8');
     const harness = traceConfig({});
     let error: unknown;
+    // Captured at publication time, not in `collect`: the body removes the fixture
+    // before `observed` records, so a post-teardown read would always say `false`
+    // and the record would misreport what this case is about.
+    let foreignEntryAfterSave: boolean | null = null;
     await observed('s1-temp-collision', () => ({
       temp_path: tempPath,
-      temp_remains: fs.existsSync(tempPath),
+      temp_remains: foreignEntryAfterSave,
       events: harness.events,
     }), () => {
       try {
@@ -680,6 +707,7 @@ describe('config V3 acceptance', () => {
         harness.restore();
         restoreRandom();
       }
+      foreignEntryAfterSave = fs.existsSync(tempPath);
       assert.ok(error instanceof Error, 'a wx collision must fail the save');
       assert.equal((error as NodeError).code, 'EEXIST');
       assert.equal(fs.existsSync(tempPath), true, 'the entry this call did not create must survive');
@@ -775,7 +803,7 @@ describe('config V3 acceptance', () => {
       assert.match((error as Error).message, /^config lock payload write stalled at byte 0 of \d+$/);
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1, 'ownership failure must not retry creation');
-      assert.equal(harness.dateNowCalls, 1, 'the loop must not re-enter after ownership');
+      assert.equal(harness.hrtimeCalls, 1, 'the loop must not re-enter after ownership');
       assert.equal(harness.setTimeoutCalls, 0);
       assert.deepEqual(harness.clock.sleeps, []);
     });
@@ -807,7 +835,7 @@ describe('config V3 acceptance', () => {
       assert.equal(harness.writes[0]?.returned, -1);
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -837,7 +865,7 @@ describe('config V3 acceptance', () => {
       assert.strictEqual(error, injected, 'the payload EPERM must not be relabelled');
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1, 'post-ownership failures never retry creation');
-      assert.equal(harness.dateNowCalls, 1, 'no wait/backoff loop may run after ownership');
+      assert.equal(harness.hrtimeCalls, 1, 'no wait/backoff loop may run after ownership');
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -875,7 +903,7 @@ describe('config V3 acceptance', () => {
       assert.equal(harness.writeAttempts, 2, 'the loop must attempt the write that throws');
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -903,7 +931,7 @@ describe('config V3 acceptance', () => {
       assert.strictEqual(error, injected);
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -939,7 +967,7 @@ describe('config V3 acceptance', () => {
       assert.equal(harness.writeAttempts, 2, 'the loop must attempt the write that throws');
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -974,7 +1002,7 @@ describe('config V3 acceptance', () => {
       assert.ok(returned > 0, 'the payload write itself completed');
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });
@@ -1016,7 +1044,7 @@ describe('config V3 acceptance', () => {
       assert.ok(closeAttempts >= 1);
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
-      assert.equal(harness.dateNowCalls, 1);
+      assert.equal(harness.hrtimeCalls, 1);
       assert.equal(harness.setTimeoutCalls, 0);
     });
   });

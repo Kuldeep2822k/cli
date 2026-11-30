@@ -294,6 +294,12 @@ interface ConfigLock {
  */
 function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
   try {
+    // Never read through an entry that is not a regular file. The pathname is
+    // predictable and lives in a directory another local principal may write, so
+    // a FIFO or device placed here would block this read forever — the conflict
+    // path calls it while trying to return a timeout — and a symlink would point
+    // the read at an unrelated file. `lstat` refuses both without following them.
+    if (!fs.lstatSync(lockPath).isFile()) return null;
     const parsed: unknown = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const candidate = parsed as ConfigLockPayload;
@@ -337,6 +343,13 @@ function sleep(ms: number): Promise<void> {
  * there, and the interleaving it permits is the same last-writer-wins the lock
  * exists to prevent — survivable, and strictly narrower than the vault lock's
  * 60s/120s stale windows, which back much longer critical sections.
+ *
+ * Reclaiming a stale lock cannot revoke a write that is already in progress: a
+ * holder that resumes after being displaced may still publish the snapshot it
+ * loaded, as may a resumed process whose `release` correctly declined to unlink
+ * the thief's entry. Recovery narrows that last-writer-wins window; it does not
+ * close it. What this lock guarantees is serialization of ordinary contention,
+ * not exclusion of a suspended process — the same guarantee the vault lock makes.
  */
 /** Preserves an original Error (and its code) while satisfying only-throw-error. */
 function asError(value: unknown): Error {
@@ -358,7 +371,12 @@ async function acquireConfigLock(
     nonce: crypto.randomBytes(8).toString('hex'),
     acquired_at: new Date().toISOString(),
   };
-  const deadline = Date.now() + timeoutMs;
+  // The wait budget is measured on the monotonic clock. `Date.now()` follows the
+  // wall clock, so a system-time change during the wait would end it early or
+  // stretch it past `timeoutMs`. The stale-age checks below stay on `Date.now()`
+  // because they compare against file `mtimeMs`, which is wall-clock time.
+  const waitStartNs = process.hrtime.bigint();
+  const waitBudgetNs = BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
   let backoffMs = 10;
 
   for (;;) {
@@ -419,6 +437,13 @@ async function acquireConfigLock(
           // was paused past the stale window, the lock already belongs to the
           // process that stole it, and deleting that would open the gate while
           // the thief still believes it holds the lock.
+          //
+          // The read and the unlink are two calls, and `fs` offers no
+          // identity-checked unlink, so a steal landing between them removes the
+          // thief's entry. That window is reachable only when this holder is
+          // paused across two adjacent synchronous calls — the same pause that
+          // already let it be reclaimed — and the outcome is the lost update the
+          // lock exists to narrow, never a torn or partial file.
           if (readConfigLockPayload(lockPath)?.nonce !== payload.nonce) return;
           try {
             fs.unlinkSync(lockPath);
@@ -430,7 +455,7 @@ async function acquireConfigLock(
     // Someone else holds it. Give up once the wait is exhausted — checked here,
     // before anything else in the iteration, so no stat/rename quirk below can
     // turn the loop into a spin that never re-tests the deadline.
-    if (Date.now() >= deadline) {
+    if (process.hrtime.bigint() - waitStartNs >= waitBudgetNs) {
       const holderPid = readConfigLockPayload(lockPath)?.pid ?? null;
       const holder = holderPid === null || holderPid <= 0 ? '' : ` (held by pid ${holderPid})`;
       // A lock that could not be taken is the OCC/lock-conflict class the vault
@@ -449,12 +474,22 @@ async function acquireConfigLock(
     let ageMs: number;
     try {
       ageMs = Math.max(0, Date.now() - fs.statSync(lockPath).mtimeMs);
-    } catch {
-      // The holder released between our failed create and this stat; go straight
-      // back to the create attempt. A transient creation denial with no entry to
-      // stat must still back off — retrying a persistent denial in a tight loop
-      // would burn the whole timeout at full CPU.
-      if (transientCreateDenial) {
+    } catch (e: unknown) {
+      // `ENOENT` is the expected race — the holder released between our failed
+      // create and this stat — so go straight back to the create attempt. A
+      // transient creation denial has no entry to stat and must back off:
+      // retrying it in a tight loop would burn the whole budget at full CPU.
+      // Anything else (a permission or mount problem) cannot clear by waiting,
+      // so it is rethrown instead of spun on until the deadline.
+      const code = (e as NodeError).code;
+      if (code !== 'ENOENT') {
+        const transientPathDenial = process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY');
+        if (!transientPathDenial) throw e;
+        await sleep(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 100);
+      } else if (transientCreateDenial) {
+        // A transient creation denial with no entry to stat: back off, or a
+        // persistent denial would burn the whole budget at full CPU.
         await sleep(backoffMs);
         backoffMs = Math.min(backoffMs * 2, 100);
       }
@@ -475,25 +510,48 @@ async function acquireConfigLock(
       try {
         recoveryFd = fs.openSync(recoveryPath, 'wx', 0o600);
       } catch (recErr: unknown) {
-        if ((recErr as NodeError).code === 'EEXIST') {
-          // Another command is currently performing recovery. If that recovery
-          // token is itself abandoned, clear it; otherwise back off and retry so
-          // we observe the winner's fresh lock.
-          const recoveryStaleMs = Math.min(CONFIG_LOCK_RECOVERY_STALE_MS, staleMs);
-          try {
-            const recMtime = fs.statSync(recoveryPath).mtimeMs;
-            if (Date.now() - recMtime >= recoveryStaleMs) {
-              fs.unlinkSync(recoveryPath);
-            }
-          } catch {}
-          await sleep(backoffMs);
-          backoffMs = Math.min(backoffMs * 2, 100);
-          continue;
-        }
-        throw recErr;
+        const recCode = (recErr as NodeError).code;
+        // A held token reports `EEXIST`. On Windows a handle another process is
+        // still closing — or an AV/indexer touch — reports `EPERM`/`EBUSY` for
+        // the same condition, exactly as on the lock itself above, so treating
+        // it as fatal would turn a lost recovery race into exit 5. On POSIX
+        // these codes mean a real permission or mount problem and are rethrown.
+        const recContention =
+          recCode === 'EEXIST' || (process.platform === 'win32' && (recCode === 'EPERM' || recCode === 'EBUSY'));
+        if (!recContention) throw recErr;
+        // Another command is currently performing recovery. If that recovery
+        // token is itself abandoned, clear it; otherwise back off and retry so
+        // we observe the winner's fresh lock.
+        const recoveryStaleMs = Math.min(CONFIG_LOCK_RECOVERY_STALE_MS, staleMs);
+        try {
+          const recMtime = fs.statSync(recoveryPath).mtimeMs;
+          if (Date.now() - recMtime >= recoveryStaleMs) {
+            fs.unlinkSync(recoveryPath);
+          }
+        } catch {}
+        await sleep(backoffMs);
+        backoffMs = Math.min(backoffMs * 2, 100);
+        continue;
+      }
+
+      // Stamp the token with this attempt's nonce so cleanup can prove that the
+      // entry it removes is the one it created: a token this attempt opened,
+      // lost to another command's stale clear, and then re-created by a third
+      // process must not be unlinked by us.
+      try {
+        fs.writeSync(recoveryFd, payload.nonce, null, 'utf8');
+      } catch (tokenErr: unknown) {
+        try {
+          fs.closeSync(recoveryFd);
+        } catch {}
+        try {
+          fs.unlinkSync(recoveryPath);
+        } catch {}
+        throw asError(tokenErr);
       }
 
       let renewed = false;
+      let retryAfterBackoff = false;
       try {
         const freshStat = fs.statSync(lockPath);
         if (Date.now() - freshStat.mtimeMs < staleMs) {
@@ -502,17 +560,30 @@ async function acquireConfigLock(
         } else {
           fs.renameSync(lockPath, `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`);
         }
-      } catch {
-        // Gone already (released or stolen first) — retry the create.
+      } catch (freshErr: unknown) {
+        // `ENOENT` is the expected race — released or stolen before our rename.
+        // A Windows handle denial is transient and earns a backoff; anything else
+        // cannot clear by retrying, so it is rethrown rather than spun on.
+        const freshCode = (freshErr as NodeError).code;
+        const freshTransient = process.platform === 'win32' && (freshCode === 'EPERM' || freshCode === 'EBUSY');
+        if (freshCode !== 'ENOENT' && !freshTransient) throw asError(freshErr);
+        retryAfterBackoff = freshTransient;
       } finally {
         try {
           fs.closeSync(recoveryFd);
         } catch {}
+        let tokenPayload: string | null = null;
         try {
-          fs.unlinkSync(recoveryPath);
+          tokenPayload = fs.readFileSync(recoveryPath, 'utf8');
         } catch {}
+        // Remove only the token this attempt created.
+        if (tokenPayload === payload.nonce) {
+          try {
+            fs.unlinkSync(recoveryPath);
+          } catch {}
+        }
       }
-      if (renewed) {
+      if (renewed || retryAfterBackoff) {
         await sleep(backoffMs);
         backoffMs = Math.min(backoffMs * 2, 100);
       }
@@ -1022,6 +1093,15 @@ async function configCommand(
     }
 
     if (action === 'unset-api-key') {
+      // Reporting `absent` serializes nothing, so it must not need the lock: on a
+      // machine where another config command is wedged, a read-only answer would
+      // otherwise fail with a lock timeout. Only a key that is actually present
+      // needs the locked reload, and the delete applies to the key found there.
+      if (loadConfig().apiKey === undefined) {
+        emitStatus(json, 'No API key is stored.', { status: 'absent', api_key_set: false });
+        return;
+      }
+
       await withConfigLock(() => {
         const config = loadConfig();
         if (config.apiKey === undefined) {
