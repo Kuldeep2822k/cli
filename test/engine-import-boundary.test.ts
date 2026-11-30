@@ -2,6 +2,7 @@ import { describe, test } from 'node:test';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 
 /**
  * The engine layer's import boundary (P3-12 of audit issue #565).
@@ -104,36 +105,15 @@ function resolvesTo(fromRel: string, specifier: string): string {
 }
 
 /**
- * Blanks out comments, preserving every newline so reported line numbers stay valid.
- *
- * @remarks
- * An inline block comment between the tokens of a declaration — for example between
- * `from` and the quoted specifier — is legal TypeScript and would otherwise hide the
- * specifier from the scan. Block comments are removed whole (inline
- * or multi-line); comment-only lines (`//`, `*`, `/*`) are removed as prose so a doc
- * mention cannot cry wolf.
- */
-function withoutComments(text: string): string {
-  const blank = (match: string): string => match.replace(/[^\n]/g, ' ');
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, blank)
-    .replace(/^[ \t]*(?:\/\/|\*)[^\n]*/gm, blank);
-}
-
-/**
- * Relative specifiers in complete import/re-export declarations.
- *
- * @remarks
- * `\s+` spans newlines, so a declaration may wrap its specifier onto the next line
- * (`from` at end of one line, the quoted target on the next) — a legal formatting the
- * old per-line scan missed entirely. Bare side-effect `import '...'` and
- * `export ... from '...'` are matched too.
- */
-const SPECIFIER_PATTERN = /(?:from|import)\s+['"](\.[^'"]*)['"]/g;
-
-/**
  * Every relative import in `files` that does not resolve into `allowed`,
  * where `label` names the boundary in the failure message.
+ *
+ * @remarks
+ * The scan uses TypeScript's own parser rather than a regular expression. A
+ * declaration is read from the AST, so a specifier wrapped onto the next line, a
+ * comment between tokens, a string that merely mentions an import, and a
+ * `void import('../x')` call are each classified exactly as the compiler sees them.
+ * Regex scanning kept missing one lexical shape and inventing another.
  */
 function collectViolations(
   files: SourceFile[],
@@ -142,17 +122,34 @@ function collectViolations(
 ): string[] {
   const violations: string[] = [];
   for (const { rel, text } of files) {
-    const scanText = withoutComments(text);
-    for (const match of scanText.matchAll(SPECIFIER_PATTERN)) {
-      const specifier = match[1] ?? '';
-      const offset = match.index ?? 0;
+    const source = ts.createSourceFile(rel, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+    const report = (specifier: string, node: ts.Node): void => {
+      if (!specifier.startsWith('.')) return;
       const resolved = resolvesTo(rel, specifier);
-      if (allowed(resolved)) continue;
-      const lineNumber = scanText.slice(0, offset).split('\n').length;
+      if (allowed(resolved)) return;
+      const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
       violations.push(
-        `${rel}:${lineNumber} imports '${specifier}' (resolves to ${resolved}) outside ${label}`
+        `${rel}:${line + 1} imports '${specifier}' (resolves to ${resolved}) outside ${label}`
       );
-    }
+    };
+    const visit = (node: ts.Node): void => {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier !== undefined &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
+        report(node.moduleSpecifier.text, node);
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments[0] !== undefined &&
+        ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        report(node.arguments[0].text, node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
   }
   return violations;
 }
@@ -275,6 +272,26 @@ describe('engine import boundary (P3-12, #565)', () => {
       [],
       'a doc mention must not cry wolf'
     );
+  });
+
+  test('the guard sees dynamic imports and ignores comments that merely mention one', () => {
+    // A dynamic import is a real dependency: `void import('../layer/x')` must count.
+    const dynamic: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: "void import('../validation/rules/valid-hot-memory');",
+    };
+    // A trailing comment mentioning an import is not a dependency; flagging it would
+    // fail a valid source edit.
+    const trailing: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: [
+        "export const value = 1; // import '../validation/rules/valid-hot-memory'",
+        'export const other = 2;',
+      ].join('\n'),
+    };
+    const violations = collectViolations([dynamic, trailing], ENGINE_ALLOWED, 'the engine layer');
+    assert.strictEqual(violations.length, 1, 'only the real dynamic import is a dependency');
+    assert.ok(violations[0]?.includes('valid-hot-memory'), `got: ${String(violations[0])}`);
   });
 
   test('the neutral-module guard still fires on an engine back-import', () => {
