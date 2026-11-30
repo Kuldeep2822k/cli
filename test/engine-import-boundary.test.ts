@@ -104,6 +104,23 @@ function resolvesTo(fromRel: string, specifier: string): string {
 }
 
 /**
+ * Blanks out comments, preserving every newline so reported line numbers stay valid.
+ *
+ * @remarks
+ * An inline block comment between the tokens of a declaration — for example between
+ * `from` and the quoted specifier — is legal TypeScript and would otherwise hide the
+ * specifier from the scan. Block comments are removed whole (inline
+ * or multi-line); comment-only lines (`//`, `*`, `/*`) are removed as prose so a doc
+ * mention cannot cry wolf.
+ */
+function withoutComments(text: string): string {
+  const blank = (match: string): string => match.replace(/[^\n]/g, ' ');
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, blank)
+    .replace(/^[ \t]*(?:\/\/|\*)[^\n]*/gm, blank);
+}
+
+/**
  * Relative specifiers in complete import/re-export declarations.
  *
  * @remarks
@@ -125,18 +142,13 @@ function collectViolations(
 ): string[] {
   const violations: string[] = [];
   for (const { rel, text } of files) {
-    for (const match of text.matchAll(SPECIFIER_PATTERN)) {
+    const scanText = withoutComments(text);
+    for (const match of scanText.matchAll(SPECIFIER_PATTERN)) {
       const specifier = match[1] ?? '';
       const offset = match.index ?? 0;
-      const lineStart = text.lastIndexOf('\n', offset - 1) + 1;
-      const lineEnd = text.indexOf('\n', lineStart);
-      const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd).trim();
-      // Comment-looking lines are prose, not imports, and are skipped so a doc
-      // mention cannot cry wolf — the same rule the per-line scan applied.
-      if (line.startsWith('//') || line.startsWith('*') || line.startsWith('/*')) continue;
       const resolved = resolvesTo(rel, specifier);
       if (allowed(resolved)) continue;
-      const lineNumber = text.slice(0, offset).split('\n').length;
+      const lineNumber = scanText.slice(0, offset).split('\n').length;
       violations.push(
         `${rel}:${lineNumber} imports '${specifier}' (resolves to ${resolved}) outside ${label}`
       );
@@ -235,6 +247,33 @@ describe('engine import boundary (P3-12, #565)', () => {
       collectViolations([legal], ENGINE_ALLOWED, 'the engine layer'),
       [],
       'a wrapped legal import must stay allowed'
+    );
+  });
+
+  test('the guard sees through a comment between the declaration tokens', () => {
+    // A block comment is legal between `from` and the quoted target; scanning the raw
+    // text misses the specifier and the boundary check passes a forbidden import.
+    const commented: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: "import { displayValue } from /* diagnostic */ '../validation/rules/valid-hot-memory';",
+    };
+    const violations = collectViolations([commented], ENGINE_ALLOWED, 'the engine layer');
+    assert.strictEqual(violations.length, 1, 'a commented forbidden import must be flagged');
+
+    // Prose in a doc comment is not a declaration and must stay silent.
+    const prose: SourceFile = {
+      rel: 'src/engine/sm2.ts',
+      text: [
+        '/**',
+        " * This used to import from '../validation/rules/diagnostic-value'.",
+        ' */',
+        "export const value = 1;",
+      ].join('\n'),
+    };
+    assert.deepStrictEqual(
+      collectViolations([prose], ENGINE_ALLOWED, 'the engine layer'),
+      [],
+      'a doc mention must not cry wolf'
     );
   });
 
