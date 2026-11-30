@@ -143,6 +143,29 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'bidi.md'), 'utf8'), before, 'nothing was adopted');
   });
 
+  test('the already-adopted refusal sanitizes the vault-supplied id it echoes', () => {
+    // `isValidPaleeId` only demands a non-empty string, so an id carrying a
+    // bidi override passes it and would otherwise reach the terminal raw — the
+    // same P2-06 vector the invalid-id branch above sanitizes.
+    const BIDI = '\u202e';
+    const adoptedWithBidi = [
+      '---',
+      'palee_id: "T-\\u202eabc"',
+      'palee_schema: 1',
+      'title: Adopted',
+      '---',
+      '',
+      '# Adopted',
+      '',
+    ].join('\n');
+    const { configDir } = freshVault({ 'adopted.md': adoptedWithBidi });
+
+    const result = runCLI(['adopt', 'adopted.md'], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(result.stderr, /already adopted as topic T-abc/, 'the id stays identifiable once sanitized');
+  });
+
   test('single-file adoption still refuses a genuinely adopted note as already adopted', () => {
     const { configDir } = freshVault({
       'real.md': ['---', 'palee_id: T-real-id', 'palee_schema: 1', 'title: Real', '---', '', '# Real', ''].join('\n'),

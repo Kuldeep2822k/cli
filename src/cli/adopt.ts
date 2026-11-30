@@ -409,7 +409,7 @@ async function adoptCommand(targetPath?: string, options: AdoptOptions = {}): Pr
           process.exitCode = ExitCode.Usage;
           return;
         }
-        console.error(`Error: Note already adopted as topic ${existingPaleeId}`);
+        console.error(`Error: Note already adopted as topic ${sanitizeForDisplay(existingPaleeId)}`);
         process.exitCode = ExitCode.Usage;
         return;
       }
