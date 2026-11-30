@@ -61,7 +61,8 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
    * The repair path every reporter of this condition must print (P3-13): the
    * same sentence, so no surface can send the learner to a different fix.
    */
-  const REPAIR = /Repair: make `palee_id` a non-empty string or delete the key, then re-run `palee adopt`\./;
+  const REPAIR =
+    /Repair: delete `palee_id` and re-run `palee adopt` to adopt the note and write its initial state; or keep a non-empty id — PALEE then treats the note as already adopted, so `adopt` refuses it\./;
 
   /**
    * The reversal's repair path. `adopt --undo` names the command that met the
@@ -82,7 +83,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     assert.match(result.stderr, REPAIR, 'the one repair path is named');
     assert.doesNotMatch(
       result.stderr,
-      /already adopted/,
+      /already adopted as topic/,
       'a numeric id is not an adopted topic — the old verdict contradicted the loader'
     );
     assert.strictEqual(
@@ -172,7 +173,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
         `single-file adoption names the value it refused: ${adopt.stderr}`
       );
       assert.match(adopt.stderr, REPAIR);
-      assert.doesNotMatch(adopt.stderr, /already adopted/);
+      assert.doesNotMatch(adopt.stderr, /already adopted as topic/);
       assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'falsy.md'), 'utf8'), before, 'adoption never rewrites it');
 
       // The inverse operation already judged this shape unusable; the fix is
@@ -219,7 +220,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
     assert.match(result.stderr, /has a palee_id that is not a usable string \(\[circular\]\)/);
     assert.match(result.stderr, REPAIR, 'the one repair path is named');
-    assert.doesNotMatch(result.stderr, /already adopted/);
+    assert.doesNotMatch(result.stderr, /already adopted as topic/);
     assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'cycle.md'), 'utf8'), before, 'the id is never rewritten');
   });
 
