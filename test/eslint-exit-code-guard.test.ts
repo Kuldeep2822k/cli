@@ -42,6 +42,9 @@ const resolver = new ESLint({ cwd: root, overrideConfigFile: configFile });
 /** The rules ESLint resolves for one path; empty resolution is a failure, not a pass. */
 async function rulesFor(file: string): Promise<Record<string, unknown>> {
   const config = await resolver.calculateConfigForFile(file);
+  // A missing config is the same failure as empty rules: the assertion below would
+  // otherwise throw a TypeError instead of naming the file that resolved nothing.
+  assert.ok(config !== undefined, `ESLint resolved no config for ${file}`);
   const rules = config.rules as Record<string, unknown> | undefined;
   assert.ok(rules !== undefined && Object.keys(rules).length > 0, `ESLint resolved no rules at all for ${file}`);
   return rules;
