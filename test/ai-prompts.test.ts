@@ -124,6 +124,17 @@ describe('prompt templates', () => {
     assert.match(summary, /at most \d+ words/i, 'the six values must fit the 250-word hot.md budget');
   });
 
+  test('a learner who says they are done is not asked to explain first', () => {
+    const tutor = PROMPT_TEMPLATES['socratic-tutor'];
+    const paragraph = tutor.split('\n').find((line) => /says they are done/i.test(line)) ?? '';
+    const sentences = paragraph.split(/(?<=\.)\s/);
+    const done = sentences.find((sentence) => /says they are done/i.test(sentence)) ?? '';
+    const mastery = sentences.find((sentence) => /can explain the idea in their own words/i.test(sentence)) ?? '';
+    assert.match(done, /acknowledg/i, 'being done must be acknowledged');
+    assert.doesNotMatch(done, /explanation/i, 'a learner who says they are done must not be asked to explain');
+    assert.match(mastery, /one-sentence explanation/i, 'the explanation request belongs to the mastery path only');
+  });
+
   test('the tutor template bounds the model to dialogue and hands state to PALEE', () => {
     const tutor = PROMPT_TEMPLATES['socratic-tutor'];
     assert.match(tutor, /question/i, 'the tutor must teach by asking');
