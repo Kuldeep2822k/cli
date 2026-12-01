@@ -110,9 +110,27 @@ export interface ProviderSettings {
   providerName?: string;
 }
 
+/** Knobs for the transient-failure policy. Injected in tests so nothing waits. */
+export interface RetryPolicyOptions {
+  /** Sleeps between transport tries. Defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Full-jitter source. Defaults to `Math.random`. */
+  random?: () => number;
+  /** Round trips in one attempt(): the initial try plus retries. Default 3. */
+  maxTransportTries?: number;
+  /** Consecutive transient failures that open the breaker. Default 3. */
+  breakerThreshold?: number;
+  /** How long the breaker stays open before one trial request. Default 1000 ms. */
+  breakerCooldownMs?: number;
+  /** Clock for the breaker cooldown, injectable so tests never wait. */
+  now?: () => number;
+}
+
 /** Options for one provider instance. */
 export interface ProviderOptions {
   transport?: Transport;
+  /** Overrides the transient 429/503 policy. Tests inject `sleep` and `random`. */
+  retry?: RetryPolicyOptions;
   /** Wall-clock budget for a single request. Default {@link DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number;
   /** Environment the credential override is read from. Defaults to `process.env`. */
@@ -126,6 +144,40 @@ export interface ProviderOptions {
 
 /** No request waits forever, and a local model on a loaded laptop is not a fast API. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** Round trips in one attempt(): the initial try plus two retries. */
+export const DEFAULT_MAX_TRANSPORT_TRIES = 3;
+
+/** Full-jitter ceiling for try `n`: `random() * BASE * 2^n`. */
+export const RETRY_BASE_DELAY_MS = 250;
+
+/** Consecutive transient failures that stop the client from hammering the endpoint. */
+export const DEFAULT_BREAKER_THRESHOLD = 3;
+
+/** How long the breaker stays open before it allows a single trial request. */
+export const DEFAULT_BREAKER_COOLDOWN_MS = 1_000;
+
+/**
+ * Full-jitter backoff: the delay is drawn uniformly from `[0, ceiling)`, so one
+ * client cannot re-synchronise every retry it just made with the same provider.
+ */
+export function fullJitterDelay(tryIndex: number, random: () => number): number {
+  return Math.round(random() * RETRY_BASE_DELAY_MS * 2 ** tryIndex);
+}
+
+/** A JSON-mode request that came back 400: the endpoint is refusing `response_format`. */
+function isFormatRejection(err: unknown): boolean {
+  return err instanceof ProviderError && err.kind === 'provider' && err.status === 400;
+}
+
+/** A 429/503 is the provider asking for a later try, not a terminal refusal. */
+function isTransientFailure(err: unknown): boolean {
+  return (
+    err instanceof ProviderError &&
+    err.kind === 'provider' &&
+    (err.status === 429 || err.status === 503)
+  );
+}
 
 /** The environment variable that supplies the credential without touching disk. */
 export const API_KEY_ENV = 'PALEE_API_KEY';
@@ -530,6 +582,16 @@ export class OpenAICompatibleProvider {
   private readonly callerSignal?: AbortSignal;
   private readonly requestUrl: string;
   private readonly host: string;
+  private readonly retrySleep: (ms: number) => Promise<void>;
+  private readonly retryRandom: () => number;
+  private readonly retryNow: () => number;
+  private readonly maxTransportTries: number;
+  private readonly breakerThreshold: number;
+  private readonly breakerCooldownMs: number;
+  /** Transient failures since the last successful reply, across calls. */
+  private consecutiveTransientFailures = 0;
+  /** Epoch ms before which no request is sent; 0 when the breaker is closed. */
+  private breakerOpenUntil = 0;
 
   constructor(
     private readonly settings: ProviderSettings,
@@ -542,6 +604,17 @@ export class OpenAICompatibleProvider {
     this.host = describeForeignText(settings.apiKey, endpoint.host);
     this.transport = options.transport ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.retrySleep =
+      options.retry?.sleep ??
+      ((ms) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
+        }));
+    this.retryRandom = options.retry?.random ?? Math.random;
+    this.retryNow = options.retry?.now ?? Date.now;
+    this.maxTransportTries = options.retry?.maxTransportTries ?? DEFAULT_MAX_TRANSPORT_TRIES;
+    this.breakerThreshold = options.retry?.breakerThreshold ?? DEFAULT_BREAKER_THRESHOLD;
+    this.breakerCooldownMs = options.retry?.breakerCooldownMs ?? DEFAULT_BREAKER_COOLDOWN_MS;
     if (options.signal !== undefined) this.callerSignal = options.signal;
   }
 
@@ -582,11 +655,31 @@ export class OpenAICompatibleProvider {
    * redaction can cover.
    */
   async complete(request: ChatRequest): Promise<ChatReply> {
-    const first = await this.attempt(request);
+    let usedRetrySlot = false;
+    let first: ChatReply;
+    try {
+      first = await this.attempt(request);
+    } catch (err) {
+      // An endpoint that does not implement JSON mode refuses the field with 400.
+      // That is the one case where the single INV-39 retry is spent on the format
+      // instead of on a parse: no reply ever reached a parser, so there is nothing
+      // to re-parse. The retry is rationed — a request gets one or the other.
+      if (!request.expectJson || !isFormatRejection(err)) throw err;
+      usedRetrySlot = true;
+      first = await this.attempt(request, true);
+    }
+
     if (!request.expectJson) return this.redeemed(first);
 
     const parsed = tryParseJson(first.text);
     if (parsed.ok) return { ...this.redeemed(first), json: this.redeemedJson(parsed.value) };
+
+    if (usedRetrySlot) {
+      throw new ProviderError(
+        'schema',
+        `${parsed.reason}. The fallback reply was not used.`
+      );
+    }
 
     let second: ChatReply;
     try {
@@ -634,8 +727,47 @@ export class OpenAICompatibleProvider {
     return maskJsonValue(secret, value);
   }
 
+  /**
+   * One logical request, with the transient-failure policy applied.
+   *
+   * `sendOnce` is a single round trip; a 429 or 503 is retried here, inside the
+   * attempt. The budget is deliberately stated rather than implied: one attempt()
+   * makes at most `maxTransportTries` round trips, and `complete()` makes at most
+   * two attempts, so one complete() is bounded at 6 tries.
+   */
+  private async attempt(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
+    const remainingOpen = this.breakerOpenUntil - this.retryNow();
+    if (remainingOpen > 0) {
+      throw new ProviderError(
+        'network',
+        `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
+          'not sending another request for 1s. Retry shortly, or use an offline command.'
+      );
+    }
+
+    for (let tryIndex = 0; ; tryIndex += 1) {
+      try {
+        const reply = await this.sendOnce(request, omitResponseFormat);
+        this.consecutiveTransientFailures = 0;
+        return reply;
+      } catch (err) {
+        if (!isTransientFailure(err)) throw err;
+        this.consecutiveTransientFailures += 1;
+        if (this.consecutiveTransientFailures >= this.breakerThreshold) {
+          // Open the breaker and report this failure to the caller: the next call
+          // fails fast instead of spending its own budget against a dead endpoint.
+          this.breakerOpenUntil = this.retryNow() + this.breakerCooldownMs;
+          throw err;
+        }
+        const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
+        if (outOfBudget) throw err;
+        await this.retrySleep(fullJitterDelay(tryIndex, this.retryRandom));
+      }
+    }
+  }
+
   /** One HTTP round trip. No retry logic lives here. */
-  private async attempt(request: ChatRequest): Promise<ChatReply> {
+  private async sendOnce(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
     const { apiKey } = this.settings;
     // The model name is checked at resolution; the key is checked here, where it is
     // consumed. A pasted trailing newline or other control character would otherwise go
@@ -652,7 +784,7 @@ export class OpenAICompatibleProvider {
     };
     if (request.temperature !== undefined) body.temperature = request.temperature;
     if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
-    if (request.expectJson) body.response_format = { type: 'json_object' };
+    if (request.expectJson && !omitResponseFormat) body.response_format = { type: 'json_object' };
     // INV-37: no `tools` and no `functions` are ever sent. The model is given no
     // executable surface, so assessment, review and session writes stay in the session
     // manager's own API rather than in something a remote reply can steer.

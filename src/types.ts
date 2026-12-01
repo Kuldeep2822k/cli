@@ -389,6 +389,17 @@ export interface PaleeConfig {
   /** OpenAI-compatible endpoint of the configured provider (e.g., `https://opencode.ai/zen/v1`) */
   baseUrl?: string;
   /**
+   * Whether the first-run privacy notice has been acknowledged (#636 AC#7).
+   *
+   * @remarks
+   * Preflight sends a real request, so the notice must be shown *before* it, not
+   * after. This flag and {@link PaleeConfig.aiPrivacyNoticeOrigin} are the single
+   * source of that state: no feature may add its own notice field or ordering rule.
+   */
+  aiPrivacyNoticeSeen?: boolean;
+  /** The endpoint origin the notice was acknowledged for, so a new provider re-prompts. */
+  aiPrivacyNoticeOrigin?: string;
+  /**
    * Provider credential, stored as plaintext at rest in the config file, which is
    * written `0600` and whose value `palee config show` never prints.
    */

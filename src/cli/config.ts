@@ -12,8 +12,9 @@ import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
+import { probeProvider } from './provider-probe';
 import { isAffirmativeEnvFlag } from './env-flag';
-import { API_KEY_ENV, OpenAICompatibleProvider, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
+import { API_KEY_ENV, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
 
 /**
  * The directories a Windows user's own files live under — the roots a
@@ -1369,12 +1370,11 @@ async function configCommand(
       // provider as broken.
       try {
         const settings = resolveProviderSettings(loadConfig());
-        const provider = new OpenAICompatibleProvider(settings);
+        // The cancellation scope, the provider and the single call live together in
+        // probeProvider: the adapter binds its signal at construction, so one instance
+        // serves exactly one request and is disposed with it.
         const started = process.hrtime.bigint();
-        const reply = await provider.complete({
-          messages: [{ role: 'user', content: 'Reply with exactly the word OK.' }],
-          temperature: 0,
-        });
+        const { reply, endpoint, model } = await probeProvider(settings);
         const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
         const keyLabel =
           settings.keySource === 'env' ? `from $${API_KEY_ENV}`
@@ -1385,8 +1385,8 @@ async function configCommand(
           console.log(JSON.stringify({
             status: 'ok',
             reachable: true,
-            endpoint: provider.url,
-            model: provider.model,
+            endpoint,
+            model,
             key_source: settings.keySource,
             reply: replyText,
             latency_ms: Math.round(elapsed),
@@ -1397,8 +1397,8 @@ async function configCommand(
           return;
         }
         console.log('✓ Provider reachable');
-        console.log(`  Endpoint: ${provider.url}`);
-        console.log(`  Model:    ${provider.model}`);
+        console.log(`  Endpoint: ${endpoint}`);
+        console.log(`  Model:    ${model}`);
         console.log(`  Key:      ${keyLabel}`);
         console.log(`  Reply:    ${replyText} (${elapsed.toFixed(0)} ms)`);
         if (reply.usage) {
