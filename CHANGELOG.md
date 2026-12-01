@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-01
+
 ### Added
 
 - **Contributor path**: `AGENTS.md` points new contributors at the actual clone-to-green steps, and the README shows the CLI in a demo GIF ([#627](https://github.com/Kuldeep2822k/cli/pull/627), [#633](https://github.com/Kuldeep2822k/cli/pull/633)).
@@ -23,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Draft retirement is safe**: `session` retires only the drafts it consumed, under lock, with versioned checkpoint markers ([#611](https://github.com/Kuldeep2822k/cli/pull/611)).
 - **`adopt` treats a non-string `palee_id` consistently** via `isValidPaleeId` ([#618](https://github.com/Kuldeep2822k/cli/pull/618)).
 - **Release and CI plumbing**: tarball assertions run on the local publish path, the docs build is pinned to Node 24, `test:unit` covers the application and validation suites, and the issue labeler no longer guesses labels from free-text bodies ([#624](https://github.com/Kuldeep2822k/cli/pull/624), [#625](https://github.com/Kuldeep2822k/cli/pull/625), [#626](https://github.com/Kuldeep2822k/cli/pull/626), [#648](https://github.com/Kuldeep2822k/cli/pull/648)).
+- **Security audit green again** ([#656](https://github.com/Kuldeep2822k/cli/pull/656)): cross-spawn moves to 7.1.2 and glob to 14.0.7 via an override, clearing the advisories that turned the audit job on `main` red.
+- **Lint harness keeps pace with eslint 10.16** ([#658](https://github.com/Kuldeep2822k/cli/pull/658)): the exit-code guard test asserts the resolved config exists before reading its rules, so the lockfile bump no longer fails typecheck.
 
 ## [1.2.0] - 2026-11-12
 
