@@ -30,8 +30,9 @@ type NextStatus = 'ready' | 'blocked' | 'nothing_due';
  *
  * @param options - Next command options including `--all` and `--json`.
  * @returns Promise resolving when output is complete.
- * @remarks Sets process.exitCode = 2 on missing/invalid vault path,
- * and process.exitCode = 5 on unexpected exceptions.
+ * @remarks Read-only. Failure codes are the shared {@link exitCodeFor} contract:
+ * 2 for an unusable vault path, 5 for unexpected errors. Listing due topics
+ * never rewrites a note.
  *
  * @example
  * ```typescript
