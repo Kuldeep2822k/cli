@@ -438,7 +438,7 @@ function isSessionCandidate(
  * (#542). The schema check mirrors `readHotMemory` (#361): an unknown or missing
  * `palee_schema` is never coerced to 1.
  */
-function isConfirmedSession(
+export function isConfirmedSession(
   frontmatter: Record<string, unknown> | null
 ): frontmatter is Record<string, unknown> {
   return isSessionCandidate(frontmatter) && frontmatter.palee_schema === SUPPORTED_SCHEMA_VERSION;

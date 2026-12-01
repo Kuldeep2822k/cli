@@ -30,6 +30,7 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
+import { isWithinVault } from './wikilink';
 import { getSessionsDir } from './palee-dirs';
 import { readHotMemory } from './hot-index';
 import { CompletedSessionRecord } from '../types';
@@ -389,15 +390,20 @@ export function hasCompletedSession(vaultPath: string, sessionId: string): boole
   }
 }
 
+
 /**
  * Safely unlinks a completed session note or draft checkpoint file within `.palee/sessions/`.
  *
  * @param vaultPath - Vault root path
  * @param targetPath - Path to the session note or draft file
+ * @param expectedFingerprint - Optional fingerprint of the complete note the caller consumed
+ * @param onSkip - Optional callback invoked with the skip reason when unlink is skipped
  * @returns `true` when the target is gone (unlinked here, or already absent),
- *   `false` when the unlink was skipped because another live process holds the
- *   target's lock
- * @remarks Validates that the target path does not escape `.palee/sessions/` directory.
+ *   `false` when another live process holds its lock or its content no longer
+ *   matches `expectedFingerprint`
+ * @remarks Validates that the target path does not escape `.palee/sessions/` — before
+ * the lock is taken and again after it, so a directory component swapped while the
+ * acquisition parked the thread cannot redirect the unlink.
  * The unlink runs under the target's lock — the same one `atomicWrite` on this file
  * takes — so it cannot pull the file out from under a concurrent writer mid-rename
  * (#565 P3-02). A live lock is not an error: like `clearActiveSession`, the unlink
@@ -406,11 +412,16 @@ export function hasCompletedSession(vaultPath: string, sessionId: string): boole
  * @example
  * ```typescript
  * if (!deleteSessionNote('/vault', '/vault/.palee/sessions/DRAFT-S-1.md')) {
- *   console.warn('Draft is locked by another process; left in place.');
+ *   console.warn('Draft was left in place; ask the caller’s reason channel why.');
  * }
  * ```
  */
-export function deleteSessionNote(vaultPath: string, targetPath: string): boolean {
+export function deleteSessionNote(
+  vaultPath: string,
+  targetPath: string,
+  expectedFingerprint?: string,
+  onSkip?: (reason: 'locked' | 'fingerprint_mismatch') => void
+): boolean {
   const sessionsDir = getSessionsDir(vaultPath);
   const resolvedSessions = fs.realpathSync(sessionsDir);
   let resolvedTarget: string;
@@ -422,8 +433,12 @@ export function deleteSessionNote(vaultPath: string, targetPath: string): boolea
     resolvedTarget = path.join(resolvedParent, path.basename(targetPath));
   }
 
-  // Boundary check: ensure target is within .palee/sessions/
-  if (!resolvedTarget.startsWith(resolvedSessions + path.sep) && resolvedTarget !== resolvedSessions) {
+  // Boundary check: ensure target is within .palee/sessions/. This is the storage
+  // layer's own predicate, so the unlink guard, `atomicWrite` and the lock key answer
+  // "is this the same note?" identically — a hand-rolled prefix test disagreed with
+  // them on Windows, where it refused a legitimately in-vault path whose spelling
+  // differs in case.
+  if (!isWithinVault(resolvedSessions, resolvedTarget)) {
     throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
   }
 
@@ -439,13 +454,45 @@ export function deleteSessionNote(vaultPath: string, targetPath: string): boolea
       lock.acquireSync();
       lockAcquired = true;
     } catch (err: unknown) {
-      if (isConflictError(err)) return false;
-      throw err;
+      if (!isConflictError(err)) throw err;
+      if ((err as { repairNeeded?: boolean }).repairNeeded === true) {
+        // The lock tree, not a writer, is the problem: an invalid directory, an
+        // unremovable entry, or residue that will not clear. There is no holder to
+        // yield to, so calling this "another process is writing" would be false and
+        // would hide a lock directory that needs repair — propagate it with its own
+        // diagnostic instead of a skip.
+        const detail = err instanceof Error ? err.message : String(err);
+        throw new Error(`Lock repair needed: ${detail}`, { cause: err });
+      }
+      onSkip?.('locked');
+      return false;
     }
     try {
-      if (fs.existsSync(resolvedTarget)) {
-        fs.unlinkSync(resolvedTarget);
+      // Re-assert containment now that the lock is held. Acquiring can park the
+      // thread (stale-lock recovery waits), and a directory component swapped for a
+      // junction during that window would make the unlink follow the link out of the
+      // sessions directory even though the pre-lock guard certified the old path.
+      // `atomicWrite` closes the same check-then-use seam the same way.
+      let reResolved: string;
+      try {
+        reResolved = fs.realpathSync(resolvedTarget);
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+        return true; // Vanished while we waited: the goal state holds.
       }
+      if (reResolved !== resolvedTarget || !isWithinVault(fs.realpathSync(sessionsDir), reResolved)) {
+        throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
+      }
+      // The lock serializes writers; the fingerprint protects a refresh that
+      // finished before we acquired it, including changes to the note's identity.
+      if (
+        expectedFingerprint !== undefined &&
+        computeFingerprint(fs.readFileSync(resolvedTarget, 'utf8')) !== expectedFingerprint
+      ) {
+        onSkip?.('fingerprint_mismatch');
+        return false;
+      }
+      fs.unlinkSync(resolvedTarget);
       return true;
     } catch (err: unknown) {
       const e = err as { code?: string };

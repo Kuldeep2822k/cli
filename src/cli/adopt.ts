@@ -288,13 +288,13 @@ async function adoptCommand(targetPath?: string, options: AdoptOptions = {}): Pr
       if (existingPaleeId !== undefined && existingPaleeId !== null) {
         if (!isValidPaleeId(existingPaleeId)) {
           console.error(
-            `Error: ${targetPath} has a palee_id that is not a usable string (${formatDiagnosticValue(existingPaleeId)}); nothing was adopted.`
+            `Error: ${sanitizePathForDisplay(targetPath)} has a palee_id that is not a usable string (${sanitizeForDisplay(formatDiagnosticValue(existingPaleeId))}); nothing was adopted.`
           );
           console.error(`  → ${INVALID_PALEE_ID_REPAIR}`);
           process.exitCode = ExitCode.Usage;
           return;
         }
-        console.error(`Error: Note already adopted as topic ${existingPaleeId}`);
+        console.error(`Error: Note already adopted as topic ${sanitizeForDisplay(existingPaleeId)}`);
         process.exitCode = ExitCode.Usage;
         return;
       }

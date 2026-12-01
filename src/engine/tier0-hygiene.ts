@@ -288,14 +288,38 @@ export function isValidPaleeId(value: unknown): value is string {
 }
 
 /**
- * The one repair path (P3-13 of #565) every reporter of a present-but-unusable
- * `palee_id` prints — the batch scan's counted skip, single-file adoption's
- * refusal, and `adopt --undo`'s "left alone" note. PALEE never rewrites such a
- * value (its authorship cannot be established), so the repair is the learner's:
- * make the id a non-empty string or delete the key, then adopt.
+ * The one repair path (P3-13 of #565) every adoption reporter of a
+ * present-but-unusable `palee_id` prints — the batch scan's counted skip and
+ * single-file adoption's refusal. PALEE never rewrites such a value (its
+ * authorship cannot be established), so the repair is the learner's.
+ *
+ * @remarks
+ * The two repairs end differently, so the sentence names both outcomes. Deleting
+ * the key lets adoption mint an id and write the never-reviewed scaffold;
+ * keeping a corrected non-empty id does not adopt anything — `adopt` then
+ * refuses the note as already adopted (exit `2`), because a present, usable id
+ * *is* what makes a note a topic for every read command.
+ *
+ * `adopt --undo` prints {@link INVALID_PALEE_ID_UNDO_REPAIR} instead: the
+ * adoption repairs send the learner the wrong way when the command that met
+ * the condition was the reversal.
  */
 export const INVALID_PALEE_ID_REPAIR =
-  'Repair: make `palee_id` a non-empty string or delete the key, then re-run `palee adopt`.';
+  'Repair: delete `palee_id` and re-run `palee adopt` to adopt the note and write its initial state; or keep a non-empty id — PALEE then treats the note as already adopted, so `adopt` refuses it.';
+
+/**
+ * The reversal-side repair path (P3-13 of #565) for `adopt --undo` meeting the
+ * same present-but-unusable `palee_id`.
+ *
+ * @remarks
+ * The adoption repair is a dead end here. Correcting the id to a value
+ * adoption accepts makes `adopt` refuse the note as already adopted, and
+ * deleting the key leaves `--undo` unable to select the note whose
+ * PALEE-owned keys it was asked to strip. Naming the command that met the
+ * condition — the reversal, on the same target — is the advice that works.
+ */
+export const INVALID_PALEE_ID_UNDO_REPAIR =
+  'Repair: make `palee_id` a non-empty string, then re-run `palee adopt --undo` with the same target.';
 
 /** True when any non-final path segment names a phase directory (B4). */
 export function isPhaseSubtree(relPath: string): boolean {

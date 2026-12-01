@@ -62,4 +62,8 @@ export {
   getConsumedDraftPaths,
   deleteTopicDrafts,
   recoverDraft,
+  formatCheckpointMarker,
+  checkpointMarkerPrefix,
+  checkpointMarkerLine,
+  isVersionedCheckpointMarker,
 } from './drafts';

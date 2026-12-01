@@ -3,8 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
-import { PALEE_CMD, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
+import { spawnSync } from 'node:child_process';
+import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { parseFrontmatter } from '../src/storage/frontmatter';
 import { FileCache, loadTopics, type LoadedTopic } from '../src/storage';
 
@@ -20,27 +20,24 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
   });
 
   /**
-   * Runs the real CLI through the shared launch command (`PALEE_CMD`: the
+   * Runs the real CLI through the shared launch prefix (`PALEE_ARGV`: the
    * prebuilt dist entry normally, the TypeScript sources behind tsx under
    * coverage) with `PALEE_CONFIG_DIR` pointed at {@link configDir}; captures
    * exit status, stdout and stderr instead of throwing on a non-zero exit.
-   * Args containing glob/space characters are shell-quoted.
+   *
+   * The argv array is spawned directly, never through a shell: the vault and
+   * config paths are temp dirs this suite just created, and a shell would
+   * expand a `$` or `%` in one (or split it on a space) before the CLI saw it.
    */
   function runCLI(args: string[], configDir: string): { status: number; stdout: string; stderr: string } {
-    try {
-      const escapedArgs = args.map((arg) => (/[*?[\]\s,]/.test(arg) ? `"${arg.replace(/"/g, '\\"')}"` : arg));
-      const stdout = execSync(`${PALEE_CMD} ${escapedArgs.join(' ')}`, {
-        cwd: path.resolve(__dirname, '..'),
-        env: { ...process.env, PALEE_CONFIG_DIR: configDir },
-        encoding: 'utf8',
-        stdio: 'pipe',
-        timeout: CLI_SPAWN_TIMEOUT_MS,
-      });
-      return { status: 0, stdout, stderr: '' };
-    } catch (e: unknown) {
-      const err = e as { status?: number; stdout?: string; stderr?: string };
-      return { status: err.status ?? 1, stdout: err.stdout || '', stderr: err.stderr || '' };
-    }
+    const result = spawnSync(process.execPath, [...PALEE_ARGV, ...args], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+      encoding: 'utf8',
+      stdio: 'pipe',
+      timeout: CLI_SPAWN_TIMEOUT_MS,
+    });
+    return { status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
   }
 
   /** Creates a fresh vault with the given relPath -> content files and points config at it. */
@@ -64,7 +61,17 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
    * The repair path every reporter of this condition must print (P3-13): the
    * same sentence, so no surface can send the learner to a different fix.
    */
-  const REPAIR = /Repair: make `palee_id` a non-empty string or delete the key, then re-run `palee adopt`\./;
+  const REPAIR =
+    /Repair: delete `palee_id` and re-run `palee adopt` to adopt the note and write its initial state; or keep a non-empty id — PALEE then treats the note as already adopted, so `adopt` refuses it\./;
+
+  /**
+   * The reversal's repair path. `adopt --undo` names the command that met the
+   * condition, because adoption's advice is a dead end there: correcting the id
+   * makes `adopt` refuse the note as already adopted, and deleting the key
+   * leaves `--undo` no note to select.
+   */
+  const UNDO_REPAIR =
+    /Repair: make `palee_id` a non-empty string, then re-run `palee adopt --undo` with the same target\./;
 
   test('single-file adoption refuses a numeric palee_id with the shared repair path, never "already adopted"', () => {
     const { vaultDir, configDir } = freshVault({ 'numeric.md': NUMERIC_NOTE });
@@ -76,7 +83,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     assert.match(result.stderr, REPAIR, 'the one repair path is named');
     assert.doesNotMatch(
       result.stderr,
-      /already adopted/,
+      /already adopted as topic/,
       'a numeric id is not an adopted topic — the old verdict contradicted the loader'
     );
     assert.strictEqual(
@@ -84,6 +91,79 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
       before,
       'a present-but-unusable id is never rewritten'
     );
+  });
+
+  test('the single-file refusal sanitizes the path it echoes back', () => {
+    // U+202E is legal in a filename and in argv on every platform this suite
+    // runs on, and it reaches stderr only through this message — the refusal is
+    // the one adopt path that names the note without writing it. Every
+    // neighbouring refusal passes its path through `sanitizePathForDisplay`.
+    const BIDI = '\u202e';
+    const { vaultDir, configDir } = freshVault({ [`unsafe${BIDI}note.md`]: NUMERIC_NOTE });
+
+    const result = runCLI(['adopt', `unsafe${BIDI}note.md`], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(result.stderr, /unsafenote\.md has a palee_id that is not a usable string \(12345\)/);
+    assert.strictEqual(
+      fs.readFileSync(path.join(vaultDir, `unsafe${BIDI}note.md`), 'utf8'),
+      NUMERIC_NOTE,
+      'nothing was adopted'
+    );
+  });
+
+  test('the refusal sanitizes a bidi override carried inside the id value', () => {
+    // A composite `palee_id` reaches this message through `formatDiagnosticValue`,
+    // whose JSON rendering preserves U+202E (it escapes C0 only), and the value
+    // comes from the note, not from this run. YAML decodes the escape inside the
+    // double-quoted scalar, so the fixture holds a real override without putting
+    // one in this source.
+    const BIDI = '\u202e';
+    const noteWithBidi = [
+      '---',
+      'palee_id: {x: "\\u202eabc"}',
+      'palee_schema: 1',
+      'title: Bidi',
+      '---',
+      '',
+      '# Bidi',
+      '',
+    ].join('\n');
+    const { vaultDir, configDir } = freshVault({ 'bidi.md': noteWithBidi });
+    const before = fs.readFileSync(path.join(vaultDir, 'bidi.md'), 'utf8');
+
+    const result = runCLI(['adopt', 'bidi.md'], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(
+      result.stderr,
+      /has a palee_id that is not a usable string \(\{"x":"abc"\}\)/,
+      'the value stays readable once the override is removed'
+    );
+    assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'bidi.md'), 'utf8'), before, 'nothing was adopted');
+  });
+
+  test('the already-adopted refusal sanitizes the vault-supplied id it echoes', () => {
+    // `isValidPaleeId` only demands a non-empty string, so an id carrying a
+    // bidi override passes it and would otherwise reach the terminal raw — the
+    // same P2-06 vector the invalid-id branch above sanitizes.
+    const BIDI = '\u202e';
+    const adoptedWithBidi = [
+      '---',
+      'palee_id: "T-\\u202eabc"',
+      'palee_schema: 1',
+      'title: Adopted',
+      '---',
+      '',
+      '# Adopted',
+      '',
+    ].join('\n');
+    const { configDir } = freshVault({ 'adopted.md': adoptedWithBidi });
+
+    const result = runCLI(['adopt', 'adopted.md'], configDir);
+    assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
+    assert.ok(!result.stderr.includes(BIDI), `the refusal must not emit U+202E: ${JSON.stringify(result.stderr)}`);
+    assert.match(result.stderr, /already adopted as topic T-abc/, 'the id stays identifiable once sanitized');
   });
 
   test('single-file adoption still refuses a genuinely adopted note as already adopted', () => {
@@ -147,7 +227,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
         `single-file adoption names the value it refused: ${adopt.stderr}`
       );
       assert.match(adopt.stderr, REPAIR);
-      assert.doesNotMatch(adopt.stderr, /already adopted/);
+      assert.doesNotMatch(adopt.stderr, /already adopted as topic/);
       assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'falsy.md'), 'utf8'), before, 'adoption never rewrites it');
 
       // The inverse operation already judged this shape unusable; the fix is
@@ -155,7 +235,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
       const undo = runCLI(['adopt', '--all', '--undo', '--verbose', '--yes'], configDir);
       assert.strictEqual(undo.status, 0, `${undo.stdout}${undo.stderr}`);
       assert.match(undo.stdout, /Unusable palee_id:\s+1 notes/);
-      assert.match(undo.stdout, REPAIR);
+      assert.match(undo.stdout, UNDO_REPAIR);
       assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'falsy.md'), 'utf8'), before, '--undo leaves it alone too');
     });
 
@@ -194,7 +274,7 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     assert.strictEqual(result.status, 2, `expected exit 2, got ${result.status}: ${result.stdout}${result.stderr}`);
     assert.match(result.stderr, /has a palee_id that is not a usable string \(\[circular\]\)/);
     assert.match(result.stderr, REPAIR, 'the one repair path is named');
-    assert.doesNotMatch(result.stderr, /already adopted/);
+    assert.doesNotMatch(result.stderr, /already adopted as topic/);
     assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'cycle.md'), 'utf8'), before, 'the id is never rewritten');
   });
 
@@ -217,14 +297,14 @@ describe('CLI adopt: one judgment for a present-but-unusable palee_id (P3-13, B7
     );
   });
 
-  test('batch --undo reports the same repair path for an unusable id and leaves the note alone', () => {
+  test('batch --undo names the reversal\'s repair path for an unusable id and leaves the note alone', () => {
     const { vaultDir, configDir } = freshVault({ 'numeric.md': NUMERIC_NOTE });
     const before = fs.readFileSync(path.join(vaultDir, 'numeric.md'), 'utf8');
 
     const result = runCLI(['adopt', '--all', '--undo', '--verbose', '--yes'], configDir);
     assert.strictEqual(result.status, 0, `${result.stdout}${result.stderr}`);
     assert.match(result.stdout, /Unusable palee_id:\s+1 notes/);
-    assert.match(result.stdout, REPAIR, 'reversal names the one repair path the adopt scans print');
+    assert.match(result.stdout, UNDO_REPAIR, 'reversal names its own repair path, not adoption\'s');
     assert.strictEqual(fs.readFileSync(path.join(vaultDir, 'numeric.md'), 'utf8'), before);
   });
 
