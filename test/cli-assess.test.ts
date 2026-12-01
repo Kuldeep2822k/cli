@@ -532,6 +532,37 @@ describe('CLI assess — previewing a lowering and naming what it re-hides (#269
     });
   });
 
+  test('--dry-run wins over --force: a preview has nothing to silence', async () => {
+    // The two flags answer different questions. `--dry-run` previews an
+    // assessment that was never written; `--force` silences the "this lowered
+    // mastery" warning that only a *recording* prints. Combining them must
+    // therefore behave exactly like the preview alone — not record, not warn,
+    // and not let the flag quietly disarm the preview.
+    await runInTempVault(gateVault(), async (vaultPath) => {
+      const file = path.join(vaultPath, 'strong.md');
+      const before = fs.readFileSync(file, 'utf8');
+      const beforeMtime = fs.statSync(file).mtimeMs;
+
+      const preview = await captureOutput(() => assessCommand('Strong Topic', { ...zeroed, dryRun: true }));
+      const combined = await captureOutput(() =>
+        assessCommand('Strong Topic', { ...zeroed, dryRun: true, force: true })
+      );
+
+      assert.strictEqual(process.exitCode ?? 0, 0, combined);
+      assert.strictEqual(combined, preview, '--force must not change a single line of the preview');
+      assert.match(combined, /Dry-run complete\. No files were modified\./);
+      assert.doesNotMatch(combined, /Assessment recorded/, 'the combination still writes nothing');
+      assert.doesNotMatch(combined, /⚠/, 'a preview prints no lowering warning for --force to silence');
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'and leaves the note byte-identical');
+      assert.strictEqual(fs.statSync(file).mtimeMs, beforeMtime, 'and does not even rewrite its mtime');
+      assert.deepStrictEqual(
+        await readyIds(),
+        ['T-gated-lesson'],
+        'nothing was lowered, so the dependent is still offered'
+      );
+    });
+  });
+
   test('--dry-run still refuses what a recording would refuse', async () => {
     // A preview that skipped validation would be a lie about whether the call
     // can be made at all: the unusable stored pillar and the unknown topic are
