@@ -178,16 +178,16 @@ describe('config lock semantics (in process)', () => {
     const recoveryPath = `${lockPath}.recovery`;
     fs.writeFileSync(recoveryPath, '', 'utf8');
 
-    // The token belongs to a foreign holder and is fresh — younger than the
-    // effective 100 ms recovery-stale window — so acquisition cannot clear it
-    // itself and must wait for this timer. Recording when the timer runs is what
-    // makes the test falsifiable: an implementation that ignored the token would
-    // steal the stale lock and return before the timer ever fired.
+    // The token belongs to a foreign holder and stays fresh inside the loop's own
+    // recovery-stale window, so the code never clears it itself and must wait for
+    // this timer; the main lock stays old enough to be reclaimable.
     let tokenRemovedAt: number | null = null;
     const timer = setTimeout(() => {
-      tokenRemovedAt = Date.now();
       try {
         fs.unlinkSync(recoveryPath);
+        // Only a successful unlink counts as removal: a failed one leaves the
+        // token in place, so the loop never saw it disappear.
+        tokenRemovedAt = Date.now();
       } catch {}
     }, 50);
 

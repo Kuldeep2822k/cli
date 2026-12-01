@@ -257,6 +257,8 @@ interface LockHarness {
   readonly writes: Array<{ call: number; offset: number; requested: number; returned: number }>;
   readonly clock: LockClock;
   opens: number;
+  /** Fake-clock reading at each create attempt, oldest first. */
+  openTimes: number[];
   writeAttempts: number;
   dateNowCalls: number;
   /** Monotonic-clock reads: the wait budget is measured on `process.hrtime`. */
@@ -286,6 +288,7 @@ function traceLock(faults: LockFaults, options: { fakeClock?: number } = {}): Lo
     writes,
     clock,
     opens: 0,
+    openTimes: [],
     writeAttempts: 0,
     dateNowCalls: 0,
     hrtimeCalls: 0,
@@ -298,6 +301,9 @@ function traceLock(faults: LockFaults, options: { fakeClock?: number } = {}): Lo
       if (target === lockPath && flags === 'wx') {
         const attempt = harness.opens;
         harness.opens += 1;
+        // Fake-clock reading at each attempt, so a test can prove no retry is
+        // made once the wait budget is spent.
+        harness.openTimes.push(clock.now);
         if (faults.open) {
           const fd = faults.open({
             attempt,
@@ -999,7 +1005,8 @@ describe('config V3 acceptance', () => {
       }
       assert.strictEqual(error, injected);
       const returned = harness.writes.reduce((sum, write) => sum + Math.max(0, write.returned), 0);
-      assert.ok(returned > 0, 'the payload write itself completed');
+      const expected = harness.writes.reduce((sum, write) => sum + write.requested, 0);
+      assert.equal(returned, expected, 'the payload write itself completed in full');
       assert.equal(callbacks, 0);
       assert.equal(harness.opens, 1);
       assert.equal(harness.hrtimeCalls, 1);
@@ -1099,11 +1106,18 @@ describe('config V3 acceptance', () => {
     const start = harness.clock.now;
     let callbacks = 0;
     let error: unknown;
+    // Each trial is snapshotted before the next one resets the harness, so the
+    // recorded artifact describes the trial it claims to and the two runs stay
+    // comparable (a post-hoc read would only ever show the last trial).
+    const trials: Array<{
+      timeout_ms: number;
+      opens: number;
+      sleeps: number[];
+      fake_elapsed: number;
+      setTimeout_calls: number;
+    }> = [];
     await observed('s3-win32-persistent-create-eperm', () => ({
-      opens: harness.opens,
-      sleeps: harness.clock.sleeps,
-      fake_elapsed: harness.clock.now - start,
-      setTimeout_calls: harness.setTimeoutCalls,
+      trials,
       callbacks,
       writes: harness.writes,
     }), async () => {
@@ -1119,18 +1133,38 @@ describe('config V3 acceptance', () => {
         const elapsed = harness.clock.now - start;
         assert.ok(elapsed >= 1000, 'the deadline itself must end the wait');
         assert.ok(elapsed - 1000 < 150, 'the wait must stop promptly at the deadline, not at an attempt ceiling');
-        assert.equal(harness.opens, harness.clock.sleeps.length + 1, 'each round makes one create attempt');
+        assert.ok(
+          harness.openTimes.every((t) => t - start < 1000),
+          'no create attempt is made once the wait budget is spent'
+        );
         assert.ok(harness.clock.sleeps.every((step) => step <= 100), 'backoff stays capped');
+
+        trials.push({
+          timeout_ms: 1000,
+          opens: harness.opens,
+          sleeps: [...harness.clock.sleeps],
+          fake_elapsed: elapsed,
+          setTimeout_calls: harness.setTimeoutCalls,
+        });
 
         const attemptsAtOneSecond = harness.opens;
         harness.opens = 0;
+        harness.openTimes.length = 0;
         harness.clock.sleeps.length = 0;
         harness.clock.now = 1000;
+        harness.setTimeoutCalls = 0;
         error = await rejectionOf(withConfigLock(() => 'never', { timeoutMs: 200, staleMs: 60000 }));
         assert.equal((error as NodeError).code, 'ECONFLICT');
         const shortElapsed = harness.clock.now - 1000;
         assert.ok(shortElapsed >= 200 && shortElapsed < 300);
         assert.ok(harness.opens < attemptsAtOneSecond, 'a shorter deadline makes fewer attempts (deadline-driven)');
+        trials.push({
+          timeout_ms: 200,
+          opens: harness.opens,
+          sleeps: [...harness.clock.sleeps],
+          fake_elapsed: shortElapsed,
+          setTimeout_calls: harness.setTimeoutCalls,
+        });
       } finally {
         harness.restore();
         restorePlatform();

@@ -289,15 +289,30 @@ interface ConfigLock {
 /**
  * Reads a file only when `p` is a regular file. The lock and token names are
  * predictable and live in a directory another local principal may write, so a
- * FIFO or device placed at one of them would block a `readFileSync` forever —
- * including on the conflict path, which must return a timeout error. `lstat`
- * refuses symlinks without following them, and a non-regular entry is reported
- * as unreadable rather than opened.
+ * FIFO or device placed at one of them would block a plain `readFileSync`
+ * forever — including on the conflict path, which must return a timeout error.
+ *
+ * On POSIX the entry is opened non-blocking and without following a symlink, and
+ * the descriptor is verified with `fstat` before a byte is read, so it cannot be
+ * swapped for another object between the check and the read. Windows has neither
+ * flag; there `lstat` (which also does not follow) gates the read.
  */
 function readRegularFile(p: string): string | null {
   try {
-    if (!fs.lstatSync(p).isFile()) return null;
-    return fs.readFileSync(p, 'utf8');
+    if (process.platform === 'win32') {
+      if (!fs.lstatSync(p).isFile()) return null;
+      return fs.readFileSync(p, 'utf8');
+    }
+    const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(p, flags);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return null;
+      return fs.readFileSync(fd, 'utf8');
+    } finally {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   } catch {
     return null;
   }
@@ -340,6 +355,40 @@ function entryExistsWithoutFollowing(p: string): boolean {
 /** Whether the recovery token still carries `nonce`, i.e. this attempt owns it. */
 function recoveryTokenIsOwned(recoveryPath: string, nonce: string): boolean {
   return readRegularFile(recoveryPath) === nonce;
+}
+
+/**
+ * Whether a lock's recorded holder can still publish.
+ *
+ * A process that is gone cannot write again, so its lock is genuinely abandoned.
+ * A live one is never displaced however long it has been quiet — that is what
+ * stops a resumed command from publishing a snapshot the reclaimer already
+ * superseded, instead of compensating after the fact. A payload with no usable
+ * pid counts as abandoned: this writer always records one, so its absence is a
+ * torn write from a process that died mid-initialization.
+ */
+function holderIsGone(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e: unknown) {
+    // `ESRCH` means no such process; a permission error means it still exists.
+    return (e as NodeError).code === 'ESRCH';
+  }
+}
+
+/** The documented lock-conflict error: `ECONFLICT`, which `exitCodeFor` maps to exit 4. */
+function configLockTimeout(lockPath: string): NodeError {
+  const holderPid = readConfigLockPayload(lockPath)?.pid ?? null;
+  const holder = holderPid === null || holderPid <= 0 ? '' : ` (held by pid ${holderPid})`;
+  const timeoutErr = new Error(
+    `timed out waiting for the configuration lock at ${lockPath}${holder}; ` +
+      'another palee config command may be stuck — if no other command is running, remove the lock file and re-run'
+  ) as NodeError;
+  timeoutErr.code = 'ECONFLICT';
+  return timeoutErr;
 }
 
 /** Resolves after `ms` milliseconds; the acquisition loop's backoff step. */
@@ -406,8 +455,16 @@ async function acquireConfigLock(
   const waitStartNs = process.hrtime.bigint();
   const waitBudgetNs = BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
   let backoffMs = 10;
+  let firstAttempt = true;
 
   for (;;) {
+    // Re-test the budget before every retry, so a create that would succeed after
+    // the wait expired is never attempted: the first try stays immediate, and
+    // every later one is bounded by the documented deadline.
+    if (!firstAttempt && process.hrtime.bigint() - waitStartNs >= waitBudgetNs) {
+      throw configLockTimeout(lockPath);
+    }
+    firstAttempt = false;
     let fd: number | null = null;
     let transientCreateDenial = false;
     try {
@@ -482,20 +539,11 @@ async function acquireConfigLock(
 
     // Someone else holds it. Give up once the wait is exhausted — checked here,
     // before anything else in the iteration, so no stat/rename quirk below can
-    // turn the loop into a spin that never re-tests the deadline.
+    // turn the loop into a spin that never re-tests the deadline. A lock that
+    // could not be taken is the OCC/lock-conflict class the vault lock already
+    // reports, not an unexpected failure, so the error carries `ECONFLICT`.
     if (process.hrtime.bigint() - waitStartNs >= waitBudgetNs) {
-      const holderPid = readConfigLockPayload(lockPath)?.pid ?? null;
-      const holder = holderPid === null || holderPid <= 0 ? '' : ` (held by pid ${holderPid})`;
-      // A lock that could not be taken is the OCC/lock-conflict class the vault
-      // lock already reports, not an unexpected failure: `ECONFLICT` is what
-      // `isConflictError` reads, so `exitCodeFor` maps it to the documented
-      // exit 4 rather than exit 5. The message is the actionable half either way.
-      const timeoutErr = new Error(
-        `timed out waiting for the configuration lock at ${lockPath}${holder}; ` +
-          'another palee config command may be stuck — if no other command is running, remove the lock file and re-run'
-      ) as NodeError;
-      timeoutErr.code = 'ECONFLICT';
-      throw timeoutErr;
+      throw configLockTimeout(lockPath);
     }
 
     // Otherwise read the holder's age and decide: wait, or steal.
@@ -594,7 +642,17 @@ async function acquireConfigLock(
       // lost to another command's stale clear, and then re-created by a third
       // process must not be unlinked by us.
       try {
-        fs.writeSync(recoveryFd, payload.nonce, null, 'utf8');
+        const nonceBytes = Buffer.from(payload.nonce, 'utf8');
+        let offset = 0;
+        while (offset < nonceBytes.length) {
+          const written = fs.writeSync(recoveryFd, nonceBytes, offset, nonceBytes.length - offset);
+          // Zero progress is an initialization failure, never acquisition: a
+          // token with no nonce cannot prove ownership at cleanup.
+          if (written <= 0) {
+            throw new Error(`config recovery token write stalled at byte ${offset} of ${nonceBytes.length}`);
+          }
+          offset += written;
+        }
       } catch (tokenErr: unknown) {
         try {
           fs.closeSync(recoveryFd);
@@ -609,34 +667,41 @@ async function acquireConfigLock(
       let renewed = false;
       let retryAfterBackoff = false;
       try {
-        const freshStat = fs.statSync(lockPath);
-        if (Date.now() - freshStat.mtimeMs < staleMs) {
-          // Renewed or re-created with a fresh mtime while waiting; do not steal.
+        const observedMtimeMs = fs.statSync(lockPath).mtimeMs;
+        const holderPid = readConfigLockPayload(lockPath)?.pid ?? -1;
+        if (Date.now() - observedMtimeMs < staleMs || !holderIsGone(holderPid)) {
+          // Renewed or re-created with a fresh mtime, or its holder is still
+          // running: a live process is never displaced, because it can still
+          // publish the snapshot it loaded.
           renewed = true;
         } else if (!recoveryTokenIsOwned(recoveryPath, payload.nonce)) {
           // This attempt's token was cleared as abandoned by another waiter,
           // which is now in recovery itself; renaming the lock would race it.
           retryAfterBackoff = true;
         } else {
-          // The rename carries no identity, so verify what it actually moved: a
-          // lock re-created between the stat above and this call is fresh, and
-          // displacing it is the failure this recovery exists to avoid. A fresh
-          // entry is handed back rather than left without a lock.
+          // Decide again by identity rather than age: `observedMtimeMs` is the
+          // entry already judged stale, so a wall-clock step cannot shorten that
+          // judgement, and a changed mtime means a replacement lock is in place.
           const quarantinedLock = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
-          fs.renameSync(lockPath, quarantinedLock);
-          let movedFresh = false;
-          try {
-            movedFresh = Date.now() - fs.statSync(quarantinedLock).mtimeMs < staleMs;
-          } catch {}
-          if (movedFresh) {
-            try {
-              // `link` refuses an occupied name, so a third lock that appeared
-              // meanwhile is never clobbered; a displaced entry stays in
-              // quarantine for diagnosis.
-              fs.linkSync(quarantinedLock, lockPath);
-              fs.unlinkSync(quarantinedLock);
-            } catch {}
+          if (fs.statSync(lockPath).mtimeMs !== observedMtimeMs) {
             retryAfterBackoff = true;
+          } else {
+            fs.renameSync(lockPath, quarantinedLock);
+            // The rename carries no identity, so verify what it actually moved
+            // and hand a replacement back rather than leave it without a lock.
+            let movedReplacement = false;
+            try {
+              movedReplacement = fs.statSync(quarantinedLock).mtimeMs !== observedMtimeMs;
+            } catch {}
+            if (movedReplacement) {
+              try {
+                // `link` refuses an occupied name, so a third lock that appeared
+                // meanwhile is never clobbered.
+                fs.linkSync(quarantinedLock, lockPath);
+                fs.unlinkSync(quarantinedLock);
+              } catch {}
+              retryAfterBackoff = true;
+            }
           }
         }
       } catch (freshErr: unknown) {
@@ -651,11 +716,9 @@ async function acquireConfigLock(
         try {
           fs.closeSync(recoveryFd);
         } catch {}
-        let tokenPayload: string | null = null;
-        try {
-          tokenPayload = fs.readFileSync(recoveryPath, 'utf8');
-        } catch {}
-        // Remove only the token this attempt created.
+        const tokenPayload = readRegularFile(recoveryPath);
+        // Remove only the token this attempt created, and never open a
+        // non-regular entry that could block this cleanup.
         if (tokenPayload === payload.nonce) {
           try {
             fs.unlinkSync(recoveryPath);
@@ -1025,11 +1088,21 @@ async function configCommand(
         return;
       }
 
-      await withConfigLock(() => {
+      // Revalidate inside the lock: the directory can be removed or replaced
+      // between the pre-check above and this write, and storing a vault path that
+      // no longer names a directory would be persisted without a second look.
+      const stored = await withConfigLock((): string | null => {
+        if (!fs.existsSync(absolutePath) || !fs.statSync(absolutePath).isDirectory()) return null;
         const config = loadConfig();
         config.vaultPath = absolutePath;
         saveConfig(config);
+        return absolutePath;
       });
+      if (stored === null) {
+        emitError(`vault path no longer exists or is not a directory: ${absolutePath}`, options);
+        process.exitCode = ExitCode.Usage;
+        return;
+      }
       emitStatus(json, `Vault path set to: ${absolutePath}`, { status: 'set', vault_path: absolutePath });
       return;
     }
