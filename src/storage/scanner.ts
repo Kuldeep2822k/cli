@@ -324,4 +324,3 @@ function scanNotes(vaultPath: string, options: ScanNotesOptions = {}): ScannedNo
 }
 
 export { scanNotes };
-export default scanNotes;

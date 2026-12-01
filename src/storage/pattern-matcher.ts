@@ -333,11 +333,6 @@ function patternHitsFile(trimmedPattern: string, normalizedPath: string, basenam
     return true;
   }
 
-  // Basename matching: allowed when pattern is a pure filename pattern (no '/')
-  if (!trimmedPattern.includes('/') && matchSegmentWildcard(trimmedPattern, basename)) {
-    return true;
-  }
-
   // Segment & prefix matching for non-wildcard patterns (avoids false-positive substring collisions)
   if (!trimmedPattern.includes('*') && !trimmedPattern.includes('?')) {
     // A pattern is written by a person and a path comes off the volume, so the

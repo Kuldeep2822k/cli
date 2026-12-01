@@ -23,7 +23,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { computeFingerprint } from './frontmatter';
 import { Lock } from './lock';
-import { assertContainedInVault, isContainmentError } from './containment';
+import { assertContainedInVault } from './containment';
 import { NodeError } from '../types';
 
 const WINDOWS_RETRY_ATTEMPTS = 5;
@@ -329,7 +329,7 @@ function entryExists(target: string): boolean {
  * inherit it instead of each re-implementing it badly.
  *
  * It is the write path's last line, not its only one: the `.palee` tree is asserted
- * where it is created (`getPaleeDir`/`getSessionsDir` in `src/storage/memory.ts`,
+ * where it is created (`getPaleeDir`/`getSessionsDir` in `src/storage/palee-dirs.ts`,
  * `getLockDir` in `src/storage/lock.ts`), because a refusal raised only at the note
  * would still have let `mkdirSync` make a directory outside the vault on the way
  * there. Every site runs the same `assertContainedInVault` → `isWithinVault`
@@ -607,5 +607,5 @@ async function atomicWrite(
   }
 }
 
-export { atomicWrite, isContainmentError };
+export { atomicWrite };
 
