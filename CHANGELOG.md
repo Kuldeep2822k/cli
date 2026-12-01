@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Contributor path**: `AGENTS.md` points new contributors at the actual clone-to-green steps, and the README shows the CLI in a demo GIF ([#627](https://github.com/Kuldeep2822k/cli/pull/627), [#633](https://github.com/Kuldeep2822k/cli/pull/633)).
+
+### Changed
+
+- **Safer config and update writes**: config read-modify-write runs behind a lock file, and the update-check cache is written to an exclusive temp file before rename ([#620](https://github.com/Kuldeep2822k/cli/pull/620), [#621](https://github.com/Kuldeep2822k/cli/pull/621)).
+- **Less redundant reading**: read-only commands use a metadata-only load path, and `validate` reuses the loader's scan instead of walking the vault twice ([#612](https://github.com/Kuldeep2822k/cli/pull/612), [#613](https://github.com/Kuldeep2822k/cli/pull/613)).
+- **Consolidated internals**: the god modules are split behind stable barrels, and the topic scaffold, pillar keys and adopt batch predicate each have one owner ([#614](https://github.com/Kuldeep2822k/cli/pull/614), [#615](https://github.com/Kuldeep2822k/cli/pull/615), [#616](https://github.com/Kuldeep2822k/cli/pull/616), [#617](https://github.com/Kuldeep2822k/cli/pull/617), [#619](https://github.com/Kuldeep2822k/cli/pull/619)).
+- **Provider errors no longer echo key material**, including the JSON-escaped spelling ([#622](https://github.com/Kuldeep2822k/cli/pull/622)).
+
+### Fixed
+
+- **Draft retirement is safe**: `session` retires only the drafts it consumed, under lock, with versioned checkpoint markers ([#611](https://github.com/Kuldeep2822k/cli/pull/611)).
+- **`adopt` treats a non-string `palee_id` consistently** via `isValidPaleeId` ([#618](https://github.com/Kuldeep2822k/cli/pull/618)).
+- **Release and CI plumbing**: tarball assertions run on the local publish path, the docs build is pinned to Node 24, `test:unit` covers the application and validation suites, and the issue labeler no longer guesses labels from free-text bodies ([#624](https://github.com/Kuldeep2822k/cli/pull/624), [#625](https://github.com/Kuldeep2822k/cli/pull/625), [#626](https://github.com/Kuldeep2822k/cli/pull/626), [#648](https://github.com/Kuldeep2822k/cli/pull/648)).
+
 ## [1.2.0] - 2026-11-12
 
 ### Added
