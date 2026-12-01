@@ -854,14 +854,28 @@ async function acquireConfigLock(
  * from re-prompting in the same session. The write takes the config lock because a
  * concurrent `config set-*` would otherwise save a snapshot without the stamp.
  */
-async function announcePrivacyNoticeIfNeeded(config: PaleeConfig, json: boolean): Promise<void> {
-  const decision = shouldShowPrivacyNotice(config);
+async function announcePrivacyNoticeIfNeeded(
+  config: PaleeConfig,
+  json: boolean,
+  settings: { baseUrl: string }
+): Promise<void> {
+  const decision = shouldShowPrivacyNotice({ ...config, baseUrl: settings.baseUrl });
   if (!decision.show) return;
-  const text = privacyNoticeText(config);
+
+  const displayed = { ...config, baseUrl: settings.baseUrl };
+  const text = privacyNoticeText(displayed);
   console.error(json ? JSON.stringify({ notice: text, reason: decision.reason }) : text);
+
+  // Stamp the origin that was actually displayed. If another process repoints the
+  // client mid-run, recording the new origin would mark a disclosure nobody saw; the
+  // safe direction is to stamp the shown one, which re-prompts next time.
+  const stamp = privacyNoticeStamp(displayed);
   await withConfigLock(() => {
-    const fresh = loadConfig();
-    saveConfig({ ...fresh, ...privacyNoticeStamp(fresh) });
+    // Merged into the freshly-locked read, so a concurrent `config set-*` that landed
+    // while the notice printed is not clobbered. The corrupt-file case is already
+    // handled upstream: settings are resolved before this runs, so an unreadable config
+    // never reaches here and its file is never overwritten.
+    saveConfig({ ...loadConfig(), ...stamp });
   });
 }
 
@@ -1402,10 +1416,13 @@ async function configCommand(
       // provider as broken.
       try {
         const config = loadConfig();
+        // Resolved before the notice, not after: validation sends nothing, and a config
+        // that fails it must not be stamped — writing the stamp would replace a file the
+        // user could still repair with a one-key object.
+        const settings = resolveProviderSettings(config);
         // Ordering is the whole point of the notice: preflight and this probe both send
         // a real request, so showing it afterwards would be a disclosure after the fact.
-        await announcePrivacyNoticeIfNeeded(config, json);
-        const settings = resolveProviderSettings(config);
+        await announcePrivacyNoticeIfNeeded(config, json, settings);
         // The cancellation scope, the provider and the single call live together in
         // probeProvider: the adapter binds its signal at construction, so one instance
         // serves exactly one request and is disposed with it.

@@ -116,7 +116,14 @@ describe('privacy notice wiring (#636 AC#7)', () => {
     await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
     try {
       const otherBase = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
-      writeConfig(dir, otherBase);
+      // Keep the existing stamp: the point of this test is a changed origin, not a
+      // missing acknowledgement. Rewriting the file wholesale would test `first-run`.
+      const before = readConfig(dir);
+      fs.writeFileSync(
+        path.join(dir, 'config.json'),
+        JSON.stringify({ ...before, baseUrl: otherBase }),
+        'utf8'
+      );
 
       const result = await run(['config', 'test-connection'], dir);
 
@@ -138,6 +145,21 @@ describe('privacy notice wiring (#636 AC#7)', () => {
 
     assert.strictEqual(result.status, 5, result.stderr);
     assert.match(result.stderr, /Privacy notice/, 'an unreachable endpoint is still a disclosure');
+  });
+
+  test('a corrupt config is not overwritten by the notice stamp', async () => {
+    const dir = fs.mkdtempSync(path.join(tempDir, 'cfg-'));
+    const corrupt = '{ "model": "test-model", "baseUrl": "http://127.0.0.1:1/v1", }';
+    fs.writeFileSync(path.join(dir, 'config.json'), corrupt, 'utf8');
+
+    const result = await run(['config', 'test-connection'], dir);
+
+    assert.notStrictEqual(result.status, 0, 'a corrupt config must not look like a success');
+    assert.strictEqual(
+      fs.readFileSync(path.join(dir, 'config.json'), 'utf8'),
+      corrupt,
+      'the unreadable file must survive so the user can repair it'
+    );
   });
 
   test('a config write keeps the acknowledgement and its origin', async () => {
