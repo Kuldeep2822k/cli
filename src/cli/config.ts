@@ -287,6 +287,17 @@ interface ConfigLock {
 }
 
 /**
+ * A lock entry's contents, keeping a confirmed absence distinct from a read that
+ * failed for any other reason. Recovery treats the two differently: a vanished
+ * entry is a released lock, while an entry it cannot read is not evidence that
+ * the holder is gone.
+ */
+type LockEntryRead =
+  | { status: 'read'; text: string }
+  | { status: 'missing' }
+  | { status: 'unreadable' };
+
+/**
  * Reads a file only when `p` is a regular file. The lock and token names are
  * predictable and live in a directory another local principal may write, so a
  * FIFO or device placed at one of them would block a plain `readFileSync`
@@ -297,37 +308,40 @@ interface ConfigLock {
  * swapped for another object between the check and the read. Windows has neither
  * flag; there `lstat` (which also does not follow) gates the read.
  */
-function readRegularFile(p: string): string | null {
+function readLockEntry(p: string): LockEntryRead {
   try {
-    if (process.platform === 'win32') {
-      if (!fs.lstatSync(p).isFile()) return null;
-      return fs.readFileSync(p, 'utf8');
-    }
-    const flags = fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0);
+    // Windows has neither `O_NOFOLLOW` nor `O_NONBLOCK`, and NTFS has no FIFOs,
+    // but the pathname can still be swapped between a check and a read, so the
+    // same shape is used there: refuse a non-regular entry, open it, verify the
+    // descriptor, and read from that descriptor rather than from the path.
+    if (process.platform === 'win32' && !fs.lstatSync(p).isFile()) return { status: 'unreadable' };
+    const flags =
+      process.platform === 'win32'
+        ? 'r'
+        : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0);
     const fd = fs.openSync(p, flags);
     try {
-      if (!fs.fstatSync(fd).isFile()) return null;
-      return fs.readFileSync(fd, 'utf8');
+      if (!fs.fstatSync(fd).isFile()) return { status: 'unreadable' };
+      return { status: 'read', text: fs.readFileSync(fd, 'utf8') };
     } finally {
       try {
         fs.closeSync(fd);
       } catch {}
     }
-  } catch {
-    return null;
+  } catch (e: unknown) {
+    return (e as NodeError).code === 'ENOENT' ? { status: 'missing' } : { status: 'unreadable' };
   }
 }
 
-/**
- * Reads a lock file's payload, or `null` when it is missing, empty, or not the
- * JSON shape an acquisition writes. An unreadable lock is still stealable via
- * its mtime; the `null` only matters to `release`, which never unlinks what it
- * cannot recognize as its own.
- */
-function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
+/** The entry's text, or `null` when it could not be read for any reason. */
+function readRegularFile(p: string): string | null {
+  const entry = readLockEntry(p);
+  return entry.status === 'read' ? entry.text : null;
+}
+
+/** Parses a lock payload, or `null` when the text is not the shape we write. */
+function parseConfigLockPayload(text: string): ConfigLockPayload | null {
   try {
-    const text = readRegularFile(lockPath);
-    if (text === null) return null;
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const candidate = parsed as ConfigLockPayload;
@@ -340,6 +354,30 @@ function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Reads a lock file's payload with the read outcome preserved, so recovery can
+ * tell a released lock (`missing`) from one it simply cannot read (`unreadable`)
+ * and from a successful read whose payload is absent or malformed (`read` with a
+ * `null` payload).
+ */
+function readConfigLockPayloadState(
+  lockPath: string
+): { status: 'read'; payload: ConfigLockPayload | null } | { status: 'missing' } | { status: 'unreadable' } {
+  const entry = readLockEntry(lockPath);
+  if (entry.status !== 'read') return entry;
+  return { status: 'read', payload: parseConfigLockPayload(entry.text) };
+}
+
+/**
+ * Reads a lock file's payload, or `null` when it is missing, empty, or not the
+ * JSON shape an acquisition writes. Callers that must distinguish an unreadable
+ * entry from an absent payload use {@link readConfigLockPayloadState}.
+ */
+function readConfigLockPayload(lockPath: string): ConfigLockPayload | null {
+  const read = readConfigLockPayloadState(lockPath);
+  return read.status === 'read' ? read.payload : null;
 }
 
 /** Whether a directory entry exists at `p`, without following a symlink. */
@@ -367,9 +405,28 @@ function recoveryTokenIsOwned(recoveryPath: string, nonce: string): boolean {
  * pid counts as abandoned: this writer always records one, so its absence is a
  * torn write from a process that died mid-initialization.
  */
-function holderIsGone(pid: number): boolean {
+/**
+ * Nonces this process currently holds. A lock carrying our own pid counts as
+ * live only while its nonce is in here: an entry left behind by a failed
+ * acquisition, or by a holder that already released, is abandoned and must stay
+ * recoverable — otherwise a crashed initialization of our own pid would block
+ * this process until the entry went stale.
+ */
+const heldLockNonces = new Set<string>();
+
+/**
+ * Whether a lock's recorded holder can still publish.
+ *
+ * A process that is gone cannot write again, so its lock is genuinely abandoned.
+ * A live one is never displaced however long it has been quiet — that is what
+ * stops a resumed command from publishing a snapshot the reclaimer already
+ * superseded, instead of compensating after the fact. A payload with no usable
+ * pid counts as abandoned: this writer always records one, so its absence is a
+ * torn write from a process that died mid-initialization.
+ */
+function holderIsGone(pid: number, nonce: string): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return true;
-  if (pid === process.pid) return true;
+  if (pid === process.pid) return !heldLockNonces.has(nonce);
   try {
     process.kill(pid, 0);
     return false;
@@ -487,6 +544,10 @@ async function acquireConfigLock(
     }
 
     if (fd !== null) {
+      // Register the nonce before the payload is written: a payload-less lock is
+      // exactly the state a paused initialization leaves, and this process must
+      // still recognise its own in-flight acquisition as live.
+      heldLockNonces.add(payload.nonce);
       // Complete the payload before the callback can run: a short write that
       // makes progress is completed by the loop; zero progress, a throw, or a
       // close failure is an acquisition failure, never acquisition. The first
@@ -514,10 +575,17 @@ async function acquireConfigLock(
       } catch (e: unknown) {
         closeErr = e;
       }
-      if (writeErr !== undefined) throw asError(writeErr);
-      if (closeErr !== undefined) throw asError(closeErr);
+      if (writeErr !== undefined) {
+        heldLockNonces.delete(payload.nonce);
+        throw asError(writeErr);
+      }
+      if (closeErr !== undefined) {
+        heldLockNonces.delete(payload.nonce);
+        throw asError(closeErr);
+      }
       return {
         release(): void {
+          heldLockNonces.delete(payload.nonce);
           // Unlink only while the file still carries our nonce: if this holder
           // was paused past the stale window, the lock already belongs to the
           // process that stole it, and deleting that would open the gate while
@@ -668,11 +736,28 @@ async function acquireConfigLock(
       let retryAfterBackoff = false;
       try {
         const observedMtimeMs = fs.statSync(lockPath).mtimeMs;
-        const holderPid = readConfigLockPayload(lockPath)?.pid ?? -1;
-        if (Date.now() - observedMtimeMs < staleMs || !holderIsGone(holderPid)) {
-          // Renewed or re-created with a fresh mtime, or its holder is still
-          // running: a live process is never displaced, because it can still
-          // publish the snapshot it loaded.
+        const holderEntry = readConfigLockPayloadState(lockPath);
+        const holderPid = holderEntry.status === 'read' ? (holderEntry.payload?.pid ?? -1) : -1;
+        const holderNonce = holderEntry.status === 'read' ? (holderEntry.payload?.nonce ?? '') : '';
+        if (Date.now() - observedMtimeMs < staleMs) {
+          // Renewed or re-created with a fresh mtime; do not steal.
+          renewed = true;
+        } else if (holderEntry.status === 'unreadable') {
+          // An entry this call cannot read is not evidence that its holder is
+          // gone, so it is never reclaimed: back off and let the budget end the
+          // wait rather than displace a holder whose state is unknown.
+          retryAfterBackoff = true;
+        } else if (holderEntry.status === 'missing') {
+          // Released (or already reclaimed) between the stat and this read.
+          retryAfterBackoff = true;
+        } else if (holderEntry.payload === null && heldLockNonces.size > 0) {
+          // A payload-less entry, while this process has an acquisition in
+          // flight, is most likely that acquisition's own: a paused
+          // initialization leaves exactly this state.
+          renewed = true;
+        } else if (!holderIsGone(holderPid, holderNonce)) {
+          // A live holder is never displaced, because it can still publish the
+          // snapshot it loaded.
           renewed = true;
         } else if (!recoveryTokenIsOwned(recoveryPath, payload.nonce)) {
           // This attempt's token was cleared as abandoned by another waiter,

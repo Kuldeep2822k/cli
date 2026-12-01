@@ -151,6 +151,31 @@ describe('config lock semantics (in process)', () => {
     assert.ok(!fs.existsSync(path.join(configDir, 'config.lock')));
   });
 
+  test('a second acquisition in this process never reclaims a live lock', async () => {
+    freshConfigDir();
+    let openGate: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    const first = withConfigLock(() => gate);
+
+    try {
+      // Let the first call acquire and enter its callback, then make the entry
+      // look abandoned by age alone: with `staleMs: 10` the only thing that can
+      // keep the second call out is the in-process record of the nonce this
+      // process still holds.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const error = await withConfigLock(() => 'second', { timeoutMs: 200, staleMs: 10 }).then(
+        () => null,
+        (thrown: unknown) => thrown
+      );
+      assert.equal((error as NodeError).code, 'ECONFLICT', 'a live same-process lock must not be reclaimed');
+    } finally {
+      openGate();
+      await first;
+    }
+  });
+
   test('a stale foreign lock is stolen, quarantined rather than deleted', async () => {
     const configDir = freshConfigDir();
     const lockPath = writeForeignLock(configDir, 'dead-holder');
