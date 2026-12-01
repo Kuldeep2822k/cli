@@ -137,12 +137,23 @@ function loadConfig(): PaleeConfig {
     const model = parsedConfig.model;
     const baseUrl = parsedConfig.baseUrl;
     const apiKey = parsedConfig.apiKey;
+    const aiPrivacyNoticeSeen = parsedConfig.aiPrivacyNoticeSeen;
+    const aiPrivacyNoticeOrigin = parsedConfig.aiPrivacyNoticeOrigin;
     const validConfig: PaleeConfig = {};
     if (typeof vaultPath === 'string') validConfig.vaultPath = vaultPath;
     if (typeof aiProvider === 'string') validConfig.aiProvider = aiProvider;
     if (typeof model === 'string') validConfig.model = model;
     if (typeof baseUrl === 'string') validConfig.baseUrl = baseUrl;
     if (typeof apiKey === 'string') validConfig.apiKey = apiKey;
+    // Without these two, a saved consent stamp is dropped on read and then erased by
+    // the next write: the notice would re-prompt forever and the file would silently
+    // forget that it had ever been acknowledged.
+    if (typeof aiPrivacyNoticeSeen === 'boolean') {
+      validConfig.aiPrivacyNoticeSeen = aiPrivacyNoticeSeen;
+    }
+    if (typeof aiPrivacyNoticeOrigin === 'string') {
+      validConfig.aiPrivacyNoticeOrigin = aiPrivacyNoticeOrigin;
+    }
     return validConfig;
   } catch (e: unknown) {
     const err = e as NodeError;

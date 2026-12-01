@@ -46,12 +46,15 @@ export async function probeProvider(
   // A caller that brings its own signal owns it; otherwise this call owns one, and
   // disposal must happen even on failure so a later ctrl-c is not swallowed.
   const ownedScope = options.signal === undefined ? requestAbortScope() : null;
-  const providerOptions: ProviderOptions = { ...options };
-  if (ownedScope !== null) providerOptions.signal = ownedScope.signal;
-  const provider = new OpenAICompatibleProvider(settings, providerOptions);
-
-  const startedAt = Date.now();
   try {
+    const providerOptions: ProviderOptions = { ...options };
+    if (ownedScope !== null) providerOptions.signal = ownedScope.signal;
+    // The constructor re-validates hand-built settings and can throw, so it lives
+    // inside the try: a scope created before it would otherwise keep its signal
+    // listeners installed and swallow every later ctrl-c.
+    const provider = new OpenAICompatibleProvider(settings, providerOptions);
+
+    const startedAt = Date.now();
     const reply = await provider.complete({
       messages: [{ role: 'user', content: 'Reply with exactly the word OK.' }],
       temperature: 0,

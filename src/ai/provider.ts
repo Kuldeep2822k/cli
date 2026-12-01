@@ -741,7 +741,8 @@ export class OpenAICompatibleProvider {
       throw new ProviderError(
         'network',
         `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
-          'not sending another request for 1s. Retry shortly, or use an offline command.'
+          `not sending another request for ${Math.ceil(remainingOpen)} ms. ` +
+          'Retry shortly, or use an offline command.'
       );
     }
 

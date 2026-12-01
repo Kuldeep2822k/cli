@@ -39,6 +39,12 @@ function recorder(handler: Transport): { transport: Transport; calls: string[] }
   return { transport, calls };
 }
 
+const jsonResponse = (payload: unknown, status = 200): Response =>
+  new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+
 const completion = (): Response =>
   new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {
     status: 200,
@@ -80,6 +86,36 @@ describe('provider preflight (#636 AC#1)', () => {
     assert.strictEqual(result.reachable, true);
     assert.strictEqual(calls.length, 1);
     assert.match(calls[0] ?? '', /\/chat\/completions$/);
+  });
+
+  test('the probe sends no optional sampling fields a deployment may reject', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const transport: Transport = async (_url, init) => {
+      bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return completion();
+    };
+
+    await preflight(settingsConfig(), { transport });
+
+    // `max_tokens` and `temperature` are optional in the adapter for exactly this
+    // reason: reasoned deployments (gpt-5 family among them) reject them outright,
+    // and a probe that sends them reports a working provider as broken.
+    for (const field of ['max_tokens', 'temperature', 'response_format']) {
+      assert.strictEqual(
+        Object.prototype.hasOwnProperty.call(bodies[0] ?? {}, field),
+        false,
+        `the probe must not send ${field}`
+      );
+    }
+    assert.deepStrictEqual(Object.keys(bodies[0] ?? {}).sort(), ['messages', 'model']);
+  });
+
+  test('a preflight makes one attempt, so the 2.5 s budget is a real budget', async () => {
+    const { transport, calls } = recorder(async () => jsonResponse({ error: 'down' }, 503));
+
+    await assert.rejects(() => preflight(settingsConfig(), { transport, timeoutMs: 2_500 }));
+
+    assert.strictEqual(calls.length, 1, 'retrying would multiply the budget past 2.5 s');
   });
 });
 

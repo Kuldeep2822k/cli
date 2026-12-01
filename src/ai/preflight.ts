@@ -56,15 +56,19 @@ export async function preflight(
   const provider = new OpenAICompatibleProvider(settings, {
     ...options,
     timeoutMs: options.timeoutMs ?? DEFAULT_PREFLIGHT_TIMEOUT_MS,
+    // One transport try, always. `timeoutMs` bounds a single try, so retrying inside
+    // the probe would turn a 2.5 s budget into 2.5 s x tries plus backoff — the exact
+    // hang the budget exists to prevent. Reachability is a yes/no question.
+    retry: { ...options.retry, maxTransportTries: 1 },
   });
 
   const startedAt = Date.now();
-  // The cheapest request the adapter can make: one token, no JSON mode. Preflight
-  // proves reachability, not output quality — the first real call does that.
+  // The cheapest request the adapter can make: no JSON mode, and deliberately no
+  // max_tokens — the adapter leaves that field optional because newer reasoning
+  // deployments reject it, and a probe that sends it fails against a provider that
+  // would serve a normal completion fine.
   await provider.complete({
     messages: [{ role: 'user', content: 'ping' }],
-    maxTokens: 1,
-    temperature: 0,
   });
 
   return {

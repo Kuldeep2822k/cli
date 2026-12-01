@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 
 import {
   OpenAICompatibleProvider,
+  ProviderError,
   resolveProviderSettings,
   type Transport,
 } from '../src/ai/provider';
@@ -101,5 +102,29 @@ describe('transient failure retries (#636 AC#4)', () => {
     clock += 5_001;
     await assert.rejects(() => p.complete(request));
     assert.strictEqual(calls.length, 4, 'after the cooldown one trial request is allowed');
+  });
+
+  test('the open-breaker message reports the cooldown actually configured', async () => {
+    const clock = 0;
+    const { p } = providerFor(() => jsonResponse({ error: 'down' }, 503), {
+      retry: {
+        sleep: instant,
+        random: () => 0,
+        maxTransportTries: 1,
+        breakerThreshold: 1,
+        breakerCooldownMs: 5_000,
+        now: () => clock,
+      },
+    });
+
+    await assert.rejects(() => p.complete({ messages: [{ role: 'user', content: 'ping' }] }));
+    await assert.rejects(
+      () => p.complete({ messages: [{ role: 'user', content: 'ping' }] }),
+      (err: unknown) => {
+        assert.ok(err instanceof ProviderError);
+        assert.match(err.message, /5000 ms/, 'a caller told "1s" will retry into an open breaker');
+        return true;
+      }
+    );
   });
 });

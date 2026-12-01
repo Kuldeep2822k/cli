@@ -67,6 +67,16 @@ describe('probeProvider passes the signal to the adapter (#636 AC#6)', () => {
     );
   });
 
+  test('a rejected construction does not leave signal listeners behind', async () => {
+    const before = process.listenerCount('SIGINT');
+    await assert.rejects(() =>
+      // Hand-built settings bypass resolution, so the constructor's own validation is
+      // what throws — after the scope exists. A leak here swallows every later ctrl-c.
+      probeProvider({ baseUrl: 'not a url', model: 'test-model', keySource: 'config' })
+    );
+    assert.strictEqual(process.listenerCount('SIGINT'), before);
+  });
+
   test('a reachable provider returns the reply and its round-trip time', async () => {
     const transport: Transport = async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {

@@ -84,13 +84,28 @@ describe('a ctrl-c during a provider request cancels it (#636 AC#6)', () => {
         child.stderr.on('data', (chunk: string) => { stderr += chunk; });
         child.stdin.end();
 
-        // Let the request reach the silent peer, then interrupt it.
-        const interrupter = setTimeout(() => child.kill('SIGINT'), 500);
+        // Interrupt only once the request is actually in flight: the handler is
+        // installed immediately before the call, and a runner slow enough to still be
+        // booting at 500 ms would die from the default disposition instead.
+        let interrupted = false;
+        const interrupt = (): void => {
+          if (interrupted) return;
+          interrupted = true;
+          child.kill('SIGINT');
+        };
+        const onRequest = (): void => {
+          server.off('request', onRequest);
+          setTimeout(interrupt, 50);
+        };
+        server.on('request', onRequest);
+        // Backstop for the case where the child never reaches the wire at all.
+        const interrupter = setTimeout(interrupt, 5_000);
         // Hard stop: without this a regression that ignores the signal costs the
         // whole suite 30 s instead of failing in ten.
         const bailout = setTimeout(() => child.kill('SIGKILL'), 10_000);
 
         child.on('close', (code) => {
+          server.off('request', onRequest);
           clearTimeout(interrupter);
           clearTimeout(bailout);
           resolve({ status: code ?? 1, stdout, stderr });
