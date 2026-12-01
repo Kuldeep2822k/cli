@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { PALEE_ARGV } from './palee-cli';
-import { parseFrontmatter, computeFingerprint } from '../src/storage/frontmatter';
+import { parseFrontmatter, computeFingerprint, updateFrontmatter } from '../src/storage/frontmatter';
 import { Lock } from '../src/storage/lock';
 import { atomicWrite, isConflictError } from '../src/storage/atomic-write';
 import { reviewCommand } from '../src/cli/review';
@@ -129,8 +129,7 @@ topics:
     parsed.frontmatter!.repetition = 5;
 
     // rewrite
-    const { updateFrontmatter } = require('../src/storage/frontmatter');
-    fs.writeFileSync(firstPath, updateFrontmatter(content, parsed.frontmatter));
+    fs.writeFileSync(firstPath, updateFrontmatter(content, parsed.frontmatter!));
 
     // 4. Run roadmap import again with a valid roadmap to verify state preservation
     fs.writeFileSync(roadmapYaml, `
