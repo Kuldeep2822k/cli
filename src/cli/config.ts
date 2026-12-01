@@ -12,6 +12,7 @@ import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
+import { privacyNoticeStamp, privacyNoticeText, shouldShowPrivacyNotice } from './privacy-notice';
 import { probeProvider } from './provider-probe';
 import { isAffirmativeEnvFlag } from './env-flag';
 import { API_KEY_ENV, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
@@ -844,6 +845,26 @@ async function acquireConfigLock(
  * @throws {NodeError} `code: 'ECONFLICT'` when the lock cannot be acquired in
  * time; `fn`'s own errors pass through after the lock is released.
  */
+/**
+ * Shows the first-run privacy notice, then records that it was shown.
+ *
+ * @remarks
+ * Written to stderr so `--json` keeps a single document on stdout. Stamping at *show*
+ * time — not at an accept time that does not exist — is what stops the next consumer
+ * from re-prompting in the same session. The write takes the config lock because a
+ * concurrent `config set-*` would otherwise save a snapshot without the stamp.
+ */
+async function announcePrivacyNoticeIfNeeded(config: PaleeConfig, json: boolean): Promise<void> {
+  const decision = shouldShowPrivacyNotice(config);
+  if (!decision.show) return;
+  const text = privacyNoticeText(config);
+  console.error(json ? JSON.stringify({ notice: text, reason: decision.reason }) : text);
+  await withConfigLock(() => {
+    const fresh = loadConfig();
+    saveConfig({ ...fresh, ...privacyNoticeStamp(fresh) });
+  });
+}
+
 async function withConfigLock<T>(
   fn: () => T | Promise<T>,
   timing: { timeoutMs?: number; staleMs?: number } = {}
@@ -1380,7 +1401,11 @@ async function configCommand(
       // model can take tens of seconds, and failing that early would report a working
       // provider as broken.
       try {
-        const settings = resolveProviderSettings(loadConfig());
+        const config = loadConfig();
+        // Ordering is the whole point of the notice: preflight and this probe both send
+        // a real request, so showing it afterwards would be a disclosure after the fact.
+        await announcePrivacyNoticeIfNeeded(config, json);
+        const settings = resolveProviderSettings(config);
         // The cancellation scope, the provider and the single call live together in
         // probeProvider: the adapter binds its signal at construction, so one instance
         // serves exactly one request and is disposed with it.

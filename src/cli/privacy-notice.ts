@@ -18,6 +18,25 @@ export type PrivacyNoticeDecision =
   | { show: false; reason: 'acknowledged' }
   | { show: true; reason: 'first-run' | 'origin-changed' | 'no-endpoint' };
 
+/**
+ * The text shown before the first request to a given endpoint.
+ *
+ * @remarks
+ * It states what actually leaves the machine, because "privacy notice" is otherwise a
+ * label the user has to take on faith. Rendered by the caller so this module stays
+ * free of console and file I/O.
+ */
+export function privacyNoticeText(config: PaleeConfig): string {
+  const origin = privacyOrigin(config) ?? 'the configured endpoint';
+  return [
+    'Privacy notice — one request is about to be sent to a third party.',
+    `  Endpoint: ${origin}`,
+    '  Sent: your model choice, the prompt text, and the Authorization header carrying your API key.',
+    '  Not sent: your vault, note contents, session history, or file paths.',
+    '  Shown once per endpoint. Changing palee config set-base-url shows it again.',
+  ].join('\n');
+}
+
 /** The origin a config talks to, or `null` when no usable base URL is set. */
 export function privacyOrigin(config: PaleeConfig): string | null {
   const raw = config.baseUrl;
