@@ -17,7 +17,7 @@
  * {@link stripUnfollowableMarkup}.
  */
 
-import { stripUnfollowableMarkup } from './auto-chain';
+import { stripUnfollowableMarkup } from './markup-masking';
 
 /** A markdown link destination that is intentionally not a chain target. */
 export type TocSkipReason =
