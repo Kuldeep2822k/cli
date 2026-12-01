@@ -3,6 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { PALEE_ARGV, CLI_SPAWN_TIMEOUT_MS } from './palee-cli';
 import { assessCommand } from '../src/cli/assess';
 import { planCommand } from '../src/cli/plan';
 import { parseFrontmatter } from '../src/storage';
@@ -560,6 +562,54 @@ describe('CLI assess — previewing a lowering and naming what it re-hides (#269
         ['T-gated-lesson'],
         'nothing was lowered, so the dependent is still offered'
       );
+    });
+  });
+
+  test('the CLI parses --dry-run and --force together, and still previews', async () => {
+    // The handler test above proves the *precedence*; this one proves the wiring
+    // between commander and the handler. It can fail where the unit test cannot:
+    // a dropped option declaration rejects the flag, and a handler called without
+    // its options would record instead of preview.
+    await runInTempVault(gateVault(), async (vaultPath) => {
+      const file = path.join(vaultPath, 'strong.md');
+      const before = fs.readFileSync(file, 'utf8');
+      const configDir = path.dirname(vaultPath);
+      const baseArgs = [
+        'assess',
+        'Strong Topic',
+        '--conceptual',
+        '0',
+        '--practical',
+        '0',
+        '--debug',
+        '0',
+        '--feynman',
+        '0',
+      ];
+      const run = (extra: string[]) =>
+        spawnSync(process.execPath, [...PALEE_ARGV, ...baseArgs, ...extra], {
+          cwd: path.resolve(__dirname, '..'),
+          env: { ...process.env, PALEE_CONFIG_DIR: configDir },
+          encoding: 'utf8',
+          stdio: 'pipe',
+          timeout: CLI_SPAWN_TIMEOUT_MS,
+        });
+
+      const preview = run(['--dry-run', '--force']);
+      const previewOut = preview.stdout ?? '';
+      assert.strictEqual(preview.status, 0, preview.stderr);
+      assert.match(previewOut, /Assessment preview for Strong Topic/);
+      assert.doesNotMatch(previewOut, /Assessment recorded/);
+      assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'the combined flags wrote nothing');
+
+      // Without --force the recording is the observable proof that the flag was
+      // forwarded at all: the preview suppresses the warning it would silence.
+      const forced = run(['--force']);
+      const forcedOut = forced.stdout ?? '';
+      assert.strictEqual(forced.status, 0, forced.stderr);
+      assert.match(forcedOut, /Assessment recorded for Strong Topic/);
+      assert.doesNotMatch(forcedOut, /⚠/, 'the CLI forwarded --force: no lowering warning');
+      assert.strictEqual(readFrontmatter(vaultPath, 'strong.md').topic_mastery, 0);
     });
   });
 
