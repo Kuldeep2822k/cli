@@ -125,6 +125,16 @@ describe('structured-output fallback (#636 AC#5)', () => {
     );
   });
 
+  test('an oversized 400 is a local refusal, so it does not spend the fallback slot', async () => {
+    const oversized = 'x'.repeat(300 * 1024);
+    const { p, calls } = providerFor(
+      () => new Response(oversized, { status: 400, headers: { 'content-type': 'application/json' } })
+    );
+
+    await assert.rejects(() => p.complete(jsonRequest()));
+    assert.strictEqual(calls.length, 1, 're-sending a body the client refused is pointless');
+  });
+
   test('a non-JSON request is never given a fallback attempt', async () => {
     const { p, calls } = providerFor(() => json({ error: 'bad request' }, 400));
 

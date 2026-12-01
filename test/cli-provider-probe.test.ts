@@ -77,6 +77,21 @@ describe('probeProvider passes the signal to the adapter (#636 AC#6)', () => {
     assert.strictEqual(process.listenerCount('SIGINT'), before);
   });
 
+  test('a probe makes one transport try, preserving the single 30 s budget', async () => {
+    const calls: string[] = [];
+    const transport: Transport = async (url) => {
+      calls.push(url);
+      return new Response(JSON.stringify({ error: 'down' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    await assert.rejects(() => probeProvider(settings(), { transport }));
+
+    assert.strictEqual(calls.length, 1, 'three 30 s tries would turn a 30 s check into ~91 s');
+  });
+
   test('a reachable provider returns the reply and its round-trip time', async () => {
     const transport: Transport = async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), {

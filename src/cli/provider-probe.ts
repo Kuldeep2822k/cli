@@ -47,7 +47,12 @@ export async function probeProvider(
   // disposal must happen even on failure so a later ctrl-c is not swallowed.
   const ownedScope = options.signal === undefined ? requestAbortScope() : null;
   try {
-    const providerOptions: ProviderOptions = { ...options };
+    const providerOptions: ProviderOptions = {
+      ...options,
+      // One transport try: this check has always been a single 30 s budget, and three
+      // fresh budgets plus backoff would turn a diagnostic into a ~91 s wait.
+      retry: { ...options.retry, maxTransportTries: 1 },
+    };
     if (ownedScope !== null) providerOptions.signal = ownedScope.signal;
     // The constructor re-validates hand-built settings and can throw, so it lives
     // inside the try: a scope created before it would otherwise keep its signal

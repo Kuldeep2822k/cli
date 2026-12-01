@@ -32,11 +32,22 @@ export class ProviderError extends Error {
   readonly kind: ProviderErrorKind;
   /** Absent when there was no HTTP status (config, network, or schema failure). */
   readonly status?: number;
+  /**
+   * False when sending the same request again cannot help.
+   *
+   * @remarks
+   * A size-limit refusal happens after the client already read and rejected the body,
+   * yet it carries the upstream status — so without this flag the retry policy sees a
+   * 429/503 and re-sends the prompt and credential to the same endpoint for a decision
+   * the server never made.
+   */
+  readonly retryable: boolean;
 
-  constructor(kind: ProviderErrorKind, message: string, status?: number) {
+  constructor(kind: ProviderErrorKind, message: string, status?: number, retryable = true) {
     super(message);
     this.name = 'ProviderError';
     this.kind = kind;
+    this.retryable = retryable;
     if (status !== undefined) this.status = status;
   }
 }
@@ -167,7 +178,12 @@ export function fullJitterDelay(tryIndex: number, random: () => number): number 
 
 /** A JSON-mode request that came back 400: the endpoint is refusing `response_format`. */
 function isFormatRejection(err: unknown): boolean {
-  return err instanceof ProviderError && err.kind === 'provider' && err.status === 400;
+  return (
+    err instanceof ProviderError &&
+    err.kind === 'provider' &&
+    err.status === 400 &&
+    err.retryable
+  );
 }
 
 /** A 429/503 is the provider asking for a later try, not a terminal refusal. */
@@ -175,6 +191,7 @@ function isTransientFailure(err: unknown): boolean {
   return (
     err instanceof ProviderError &&
     err.kind === 'provider' &&
+    err.retryable &&
     (err.status === 429 || err.status === 503)
   );
 }
@@ -736,17 +753,12 @@ export class OpenAICompatibleProvider {
    * two attempts, so one complete() is bounded at 6 tries.
    */
   private async attempt(request: ChatRequest, omitResponseFormat = false): Promise<ChatReply> {
-    const remainingOpen = this.breakerOpenUntil - this.retryNow();
-    if (remainingOpen > 0) {
-      throw new ProviderError(
-        'network',
-        `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
-          `not sending another request for ${Math.ceil(remainingOpen)} ms. ` +
-          'Retry shortly, or use an offline command.'
-      );
-    }
+    this.assertBreakerClosed();
 
     for (let tryIndex = 0; ; tryIndex += 1) {
+      // Re-checked before every try, not once per call: a shared instance can have its
+      // breaker opened by another call while this one waits between tries.
+      if (tryIndex > 0) this.assertBreakerClosed();
       try {
         const reply = await this.sendOnce(request, omitResponseFormat);
         this.consecutiveTransientFailures = 0;
@@ -762,8 +774,58 @@ export class OpenAICompatibleProvider {
         }
         const outOfBudget = tryIndex + 1 >= this.maxTransportTries;
         if (outOfBudget) throw err;
-        await this.retrySleep(fullJitterDelay(tryIndex, this.retryRandom));
+        await this.pauseBetweenTries(fullJitterDelay(tryIndex, this.retryRandom));
       }
+    }
+  }
+
+  /** Throws the documented cooldown failure while the breaker is open. */
+  private assertBreakerClosed(): void {
+    const remainingOpen = this.breakerOpenUntil - this.retryNow();
+    if (remainingOpen <= 0) return;
+    throw new ProviderError(
+      'network',
+      `The provider at ${this.host} failed ${this.breakerThreshold} times in a row; ` +
+        `not sending another request for ${Math.ceil(remainingOpen)} ms. ` +
+        'Retry shortly, or use an offline command.'
+    );
+  }
+
+  /**
+   * Waits out the backoff, but not past a caller abort.
+   *
+   * @remarks
+   * A plain `await sleep()` keeps the user waiting after they have already asked to
+   * stop, and then starts one more request against an aborted signal. Racing the wait
+   * against the caller's signal ends the call at the moment of interruption.
+   */
+  private async pauseBetweenTries(ms: number): Promise<void> {
+    const signal = this.callerSignal;
+    if (signal === undefined) {
+      await this.retrySleep(ms);
+      return;
+    }
+    if (signal.aborted) {
+      throw new ProviderError(
+        'network',
+        `Request to ${this.host} was cancelled before it completed.`
+      );
+    }
+
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = (): void => {
+        reject(new ProviderError('network', `Request to ${this.host} was cancelled before it completed.`));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      await Promise.race([this.retrySleep(ms), aborted]);
+    } finally {
+      // Removed on the success path too: a listener left behind would reject a promise
+      // nobody is awaiting and surface as an unhandled rejection.
+      if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -950,7 +1012,10 @@ async function readCapped(response: Response, secret: string | undefined): Promi
     new ProviderError(
       'provider',
       `Provider response exceeded ${MAX_RESPONSE_BYTES} bytes at ${describeForeignText(secret, response.url || 'unknown endpoint')}.`,
-      response.status
+      response.status,
+      // Local refusal: the status is carried for the exit code, not as an invitation
+      // to send the same oversized request again.
+      false
     );
 
   const stream = response.body;
