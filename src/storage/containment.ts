@@ -3,7 +3,7 @@
  *
  * @remarks
  * Thin canonicalisation layer over {@link isWithinVault}, the repo's
- * authoritative containment guard (see `src/engine/toc-chain.ts`): that predicate
+ * authoritative containment guard (see `src/storage/wikilink.ts`): that predicate
  * already compares two *canonical* absolute paths, and every escape this module
  * refuses was invisible only because nobody had canonicalised the destination
  * before comparing it. Deliberately no second containment predicate — two
@@ -13,7 +13,7 @@
  * did: the destination file usually does not exist yet, and the link that
  * redirects it sits in an ancestor directory. So the existing portion of the
  * path is resolved with `fs.realpathSync` and the missing tail re-attached,
- * exactly as `deleteSessionNote` (`src/storage/memory.ts`) and
+ * exactly as `deleteSessionNote` (`src/storage/sessions.ts`) and
  * `ensureVaultDirectory` (`src/storage/vault-walker.ts`) already do.
  *
  * Win32 handling, inherited from that precedent rather than reinvented:
@@ -24,7 +24,7 @@
  *   which is the correct answer there.
  * - `fs.realpathSync` (not `.native`) is used everywhere in this layer, because
  *   `native` may spell the root with a `\\?\` device prefix that no other path
- *   in the vault carries — `src/storage/wikilink.ts:149-152` records the same
+ *   in the vault carries — `src/storage/wikilink.ts` records the same
  *   constraint for the read side.
  * - A different volume (`D:` against a `C:` vault) yields an absolute relative
  *   path, which {@link isWithinVault} rejects; the walk up the ancestor chain
@@ -127,7 +127,7 @@ function canonicalExistingPrefix(absolute: string): string {
  * @remarks
  * Guards directories as well as notes, and before they exist: besides the
  * `atomicWrite` destination it runs on the `.palee` tree at the sites that create
- * it — `getPaleeDir` and `getSessionsDir` (`src/storage/memory.ts`), `getLockDir`
+ * it — `getPaleeDir` and `getSessionsDir` (`src/storage/palee-dirs.ts`), `getLockDir`
  * (`src/storage/lock.ts`). Those sites gate on `fs.existsSync`, which follows
  * links, so a junctioned `.palee` let `mkdirSync(…, { recursive: true })` make a
  * real directory outside the vault *before* any write was refused. Asserting the
@@ -182,4 +182,4 @@ function assertContainedInVault(vaultPath: string, destinationPath: string): str
   return canonical;
 }
 
-export { assertContainedInVault, isContainmentError, CONTAINMENT_ERROR_CODE };
+export { assertContainedInVault, isContainmentError };

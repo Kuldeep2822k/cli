@@ -32,7 +32,8 @@ import assert from 'node:assert';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { atomicWrite, isConflictError, isContainmentError } from '../src/storage/atomic-write';
+import { atomicWrite, isConflictError } from '../src/storage/atomic-write';
+import { isContainmentError } from '../src/storage/containment';
 import { computeFingerprint } from '../src/storage/frontmatter';
 
 /** Symlink type that works on both POSIX and Windows without elevated rights. */

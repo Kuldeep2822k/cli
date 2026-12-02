@@ -51,6 +51,24 @@ describe('Per-pattern match tally (#312)', () => {
     }
   });
 
+  // #659 — the tally and the filter have to agree about a filename whose leading
+  // whitespace is significant. `--exclude '?note.md'` selected the note but reported
+  // zero exclusions, because the glob fast path trimmed the filename before comparing.
+  test('a padded filename tallies the way matchesPattern filters it (#659)', () => {
+    const paddedScope = [' note.md', 'notes/ note.md', 'clean.md'];
+    assert.deepStrictEqual(patternMatcher.tallyPatterns(paddedScope, '?note.md, *clean*'), [
+      { pattern: '?note.md', matches: 2 },
+      { pattern: '*clean*', matches: 1 },
+    ]);
+    for (const path of paddedScope) {
+      assert.strictEqual(
+        patternMatcher.matchesPattern(path, '?note.md'),
+        path.endsWith(' note.md'),
+        `the tally and the filter must agree about ${JSON.stringify(path)}`
+      );
+    }
+  });
+
   test('an array input keeps its commas, as matchesPattern does', () => {
     const tallies = patternMatcher.tallyPatterns(scope, ['*draft*,*lesson*']);
     assert.strictEqual(tallies.length, 1, 'one entry, not two');

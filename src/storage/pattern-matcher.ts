@@ -214,20 +214,45 @@ function matchSegmentWildcard(pattern: string, str: string): boolean {
  * @remarks
  * Immune to exponential catastrophic backtracking (ReDoS) across multi-band `**\/` globs.
  *
+ * The target is trimmed for the segment walk but **not** for the single-filename arm.
+ * A note's filename may begin or end with whitespace — `walkVault` hands such a name
+ * back verbatim and nothing in the contract forbids it — so trimming it before the
+ * filename comparison makes that name unreachable: `normalizePattern` already trimmed
+ * the pattern, which leaves a `?` wildcard as the only spelling that can consume the
+ * space, and it can only do so against the name as the volume spelled it (#659).
+ *
  * @param glob - Normalized glob pattern string
- * @param target - Normalized target path string
+ * @param target - Target path string; its filename's edge whitespace is significant
  * @returns `true` if path matches glob
  */
 export function matchPathGlob(glob: string, target: string): boolean {
   const gNorm = glob.replace(/\\/g, '/').replace(/^\.\//, '').trim();
-  const tNorm = target.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+  // Separator-normalized but untrimmed: the filename keeps the whitespace the volume
+  // gave it. `tNorm` drops it, which is right for segment comparison — a padded segment
+  // would otherwise stop matching the anchored pattern a caller wrote — and wrong for
+  // the filename, which no other arm can express.
+  const tRaw = target.replace(/\\/g, '/').replace(/^\.\//, '');
+  const tNorm = tRaw.trim();
 
   if (!gNorm) return !tNorm;
 
-  // Single-filename glob matching (no '/')
+  // Single-filename glob matching (no '/'). Both spellings of the basename are tried:
+  // the trimmed one, because the segment walk below only ever matches a
+  // pattern-without-`/` against a root-level file and would otherwise lose
+  // `notes/note.md ` to `*.md`; and the raw one, because a name whose edge whitespace
+  // is significant is reachable no other way (#659).
   if (!gNorm.includes('/')) {
-    const basename = tNorm.split('/').pop() || tNorm;
-    if (matchSegmentWildcard(gNorm, basename)) return true;
+    const trimmedBasename = tNorm.split('/').pop() || tNorm;
+    // `path.posix.basename` rather than a `split('/').pop()`: a path spelled `a/`
+    // has the basename `a`, and that is how the caller's own basename was derived
+    // when this arm lived in `patternHitsFile`.
+    const rawBasename = path.posix.basename(tRaw) || trimmedBasename;
+    if (
+      matchSegmentWildcard(gNorm, trimmedBasename) ||
+      (rawBasename !== trimmedBasename && matchSegmentWildcard(gNorm, rawBasename))
+    ) {
+      return true;
+    }
   }
 
   const gParts = gNorm.split('/').filter(Boolean);
@@ -330,11 +355,6 @@ function normalizePattern(pattern: string): string {
 function patternHitsFile(trimmedPattern: string, normalizedPath: string, basename: string): boolean {
   // Linear DP glob match
   if (matchPathGlob(trimmedPattern, normalizedPath)) {
-    return true;
-  }
-
-  // Basename matching: allowed when pattern is a pure filename pattern (no '/')
-  if (!trimmedPattern.includes('/') && matchSegmentWildcard(trimmedPattern, basename)) {
     return true;
   }
 

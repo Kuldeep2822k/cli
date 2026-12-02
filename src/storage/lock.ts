@@ -47,8 +47,8 @@ const STALE_TIMEOUT = process.platform === 'win32' ? STALE_TIMEOUT_WINDOWS : STA
 
 /**
  * Bounded retry parameters for Windows EPERM/EBUSY transient handle-holders on
- * the lock directory. Mirrors `src/storage/atomic-write.ts:20-24` so a persistent
- * handle surfaces to the caller rather than hanging the CLI in a busy spin.
+ * the lock directory. Mirrors the constants at the top of `src/storage/atomic-write.ts`
+ * so a persistent handle surfaces to the caller rather than hanging the CLI in a busy spin.
  *
  * @remarks
  * Only `WINDOWS_RETRY_ATTEMPTS` is Windows-specific. The four delay parameters are
@@ -500,7 +500,7 @@ function createLock(lockDir: string, targetPath: string): LockData {
       // The lock directory exists. We must inspect it to see if we can recover it.
       // Check if the lockdir itself is a symlink or not a directory — a planted symlink
       // pointing outside the vault would let stale recovery delete or rename files there.
-      // Use lstatSync (like the lstat-based probe at ~line 332-338) so we stat the link
+      // Use lstatSync (like the lstat-based probe in this module) so we stat the link
       // itself, not its target. Before any readdir/unlink/rename happens.
       try {
         const lockStat = fs.lstatSync(lockDir);
@@ -672,7 +672,7 @@ function createLock(lockDir: string, targetPath: string): LockData {
         // Windows EPERM/EBUSY: AV/indexer/another process briefly holds a
         // handle on the lock directory. Bounded retry with exponential
         // backoff and ±25% jitter, mirroring the policy in
-        // `src/storage/atomic-write.ts` (constants on lines 20-24) so a
+        // `src/storage/atomic-write.ts` so a
         // persistent handle surfaces to the caller rather than spinning the
         // CLI at 100% CPU in a busy loop. createLock is synchronous, so we
         // busy-wait on a wall clock instead of yielding the event loop.
