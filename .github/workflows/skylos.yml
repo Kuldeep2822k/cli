@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Skylos - Dead Code Detection & SAST
-        uses: duriantaco/skylos@beb6518c90071ebe6326fca6c262161758ebd44d # v4.50.1
+        uses: duriantaco/skylos@32bee306c4c72a577f7d6a231bbbde7ee5b75017 # v5.4.0
         with:
           # Advisory rollout: findings are annotated but never block the merge.
           # Once the false-positive rate is measured on this repo, switch to
