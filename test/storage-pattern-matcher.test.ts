@@ -36,6 +36,25 @@ describe('Pattern and Glob Matcher', () => {
     assert.strictEqual(matchesPattern('MODULES/01-a/test.md', 'MODULES/0?-a/*'), true);
   });
 
+  // #659 — a filename may legitimately begin with whitespace: `walkVault` hands the name
+  // back verbatim and nothing in the contract forbids it. `normalizePattern` trims the
+  // pattern, so a `?` is the only spelling that can consume that leading space; trimming
+  // the target before the filename comparison made the note unreachable, which let
+  // `--exclude '?note.md'` leave it eligible for batch adoption while the same include
+  // pattern skipped it.
+  test('keeps a filename whose leading whitespace is significant reachable by ?', () => {
+    assert.strictEqual(matchesPattern(' note.md', '?note.md'), true, 'the ? consumes the leading space');
+    assert.strictEqual(matchesPattern('  note.md', '??note.md'), true, 'one ? per leading space');
+    assert.strictEqual(matchesPattern('notes/ note.md', '?note.md'), true, 'in any directory, as the dialect says');
+    assert.strictEqual(matchesPattern(' a', '?a'), true, 'and on a name with no extension');
+    assert.strictEqual(matchesPattern('note.md', '?note.md'), false, 'an unpadded name does not borrow the space');
+    assert.strictEqual(matchesPattern(' note.md', 'xnote.md'), false, 'and a padded name matches no more than it should');
+    assert.strictEqual(matchesPattern(' note.md', 'note.md'), true, 'the padded name is still reachable literally');
+    // The segment walk is deliberately untouched: it compares the trimmed path, so a
+    // padded *directory* keeps matching the anchored literal exactly as it did before.
+    assert.strictEqual(matchesPattern(' a/b.md', 'a/b.md'), true, 'padded directory names are unchanged');
+  });
+
   test('matches character classes, ranges, and negation', () => {
     assert.strictEqual(matchesPattern('01-concept.md', '0[1-4]-*'), true);
     assert.strictEqual(matchesPattern('05-concept.md', '0[1-4]-*'), false);
