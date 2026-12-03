@@ -3,7 +3,7 @@
  *
  * @remarks
  * Bundles the SuperMemo SM-2 spaced repetition scheduler, the four-pillar pedagogical
- * mastery calculator, and the directed acyclic graph (DAG) dependency analysis engine.
+ * mastery calculator, and the directed dependency graph analysis engine.
  */
 
 import * as sm2 from './sm2';

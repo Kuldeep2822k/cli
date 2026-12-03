@@ -624,10 +624,12 @@ describe('Tier-0 hygiene predicates (PAL-205-B, INV-46)', () => {
  * contract the TOC tier's `planTocChain` tests rely on as well.
  */
 describe('Tier-0 lesson ordering is one implementation (#548 A21)', () => {
-  it('ranks README-class first, whatever the extension', () => {
+  it('ranks README-class .md and extensionless names first', () => {
     for (const name of ['README.md', 'README', 'SUMMARY']) {
       assert.strictEqual(tier0LessonRank(name).rank, 0, name);
     }
+    // Only `.md` is stripped, so README.txt is an ordinary name (other), not README-class.
+    assert.strictEqual(tier0LessonRank('README.txt').rank, 3);
   });
 
   it('ranks a non-.md lesson by its numeric prefix instead of collapsing it to "other"', () => {

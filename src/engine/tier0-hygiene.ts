@@ -334,8 +334,7 @@ export function tier0LessonRank(basename: string): LessonOrderRank {
     return { rank: 1, n: number, phase: -1 };
   }
   for (let i = 0; i < PHASE_KEYWORDS.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists.
     const kw = PHASE_KEYWORDS[i];
     if (kw !== undefined && hasKeywordPrefix(stem, kw)) {
       return { rank: 2, n: -1, phase: i };
