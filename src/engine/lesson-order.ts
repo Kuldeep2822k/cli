@@ -66,8 +66,7 @@ export function parseNumericPrefix(name: string): NumericPrefix | null {
   if (!match) {
     return null;
   }
-  // The regex's digit group is always filled on a match; the guard keeps the
-  // type honest rather than asserting it.
+  // The regex's digit group is always filled on a match
   const digits = match[1];
   if (digits === undefined) {
     return null;
@@ -194,8 +193,7 @@ function compareDirs(a: string, b: string): number {
   const kb = dirSortKey(b);
   const len = Math.min(ka.length, kb.length);
   for (let i = 0; i < len; i++) {
-    // `i` is below both key lengths by construction; the guards keep the type
-    // honest rather than asserting it.
+    // `i` is below both key lengths by construction
     const sa = ka[i];
     const sb = kb[i];
     if (sa === undefined || sb === undefined) {
@@ -294,9 +292,8 @@ function orderedBySegmentName(segments: string[][]): boolean {
   }
   const byName = new Map<string, string[][]>();
   for (const rest of segments) {
-    // Segments are non-empty by construction (`split('/')` never yields `[]`
-    // and recursion filters `rest.length > 0`); the guard keeps the type
-    // honest rather than asserting it.
+    // Segments are non-empty by construction (`split('/')` never yields `[]` and recursion
+    // filters `rest.length > 0`)
     const head = rest[0];
     if (head === undefined) {
       continue;

@@ -57,8 +57,7 @@ export function stripFencedCodeBlocks(text: string): string {
   const parts = text.split(/(\r?\n)/);
   let fence: OpenFence | null = null;
   for (let i = 0; i < parts.length; i++) {
-    // `split` always yields at least one element and `i` is in bounds, so
-    // this exists; the guard keeps the type honest rather than asserting it.
+    // `split` always yields at least one element and `i` is in bounds, so this exists
     const line = parts[i];
     if (line === undefined) {
       continue;
@@ -67,8 +66,7 @@ export function stripFencedCodeBlocks(text: string): string {
       continue;
     }
     const marker = FENCE_LINE.exec(line);
-    // A match always fills both capture groups (the fence run and the rest of
-    // the line); the guards keep the type honest rather than asserting it.
+    // A match always fills both capture groups (the fence run and the rest of the line)
     const run = marker?.[1];
     const info = marker?.[2] ?? '';
     if (fence === null) {

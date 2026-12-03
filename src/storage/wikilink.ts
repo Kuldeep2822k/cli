@@ -170,9 +170,8 @@ function withWalkedCasing(canonical: string, index: Map<string, string[]>): stri
   }
   const folded = foldNoteKey(canonical);
   const matches = listed.filter((p) => foldNoteKey(p) === folded);
-  // `length === 1` was checked, so a match exists; the fallback keeps the type
-  // honest rather than asserting it, and `canonical` is this function's own
-  // "no better casing" answer.
+  // `length === 1` was checked, so a match exists; `canonical` stays this
+  // function's own "no better casing" answer.
   return matches.length === 1 ? (matches[0] ?? canonical) : canonical;
 }
 
@@ -360,8 +359,7 @@ export function resolveWikilinkTarget(
   const key = foldNoteKey(targetBaseName(target));
   const hits = index.get(key) ?? [];
   if (hits.length === 1) {
-    // `length === 1` was checked, so a hit exists; the guard keeps the type
-    // honest rather than asserting it, and an absent hit is unresolvable.
+    // `length === 1` was checked, so a hit exists; an absent hit is unresolvable.
     const hit = hits[0];
     if (hit === undefined) throw new UnresolvedWikilinkError(target);
     return { absolutePath: hit, relativePath: relativeVaultPath(vaultPath, hit) };
@@ -370,8 +368,7 @@ export function resolveWikilinkTarget(
     const wanted = stemOfNote(targetBaseName(target)).normalize('NFC');
     const exactCase = hits.filter((h) => stemOfNote(path.basename(h)).normalize('NFC') === wanted);
     if (exactCase.length === 1) {
-      // `length === 1` was checked, so a hit exists; the guard keeps the type
-      // honest rather than asserting it, and an absent hit is unresolvable.
+      // `length === 1` was checked, so a hit exists; an absent hit is unresolvable.
       const winner = exactCase[0];
       if (winner === undefined) throw new UnresolvedWikilinkError(target);
       return {

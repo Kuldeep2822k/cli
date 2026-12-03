@@ -45,8 +45,7 @@ export function globValidationRegex(glob: string): RegExp {
   let inGroup = false;
 
   for (let i = 0; i < trimmed.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const char = trimmed[i];
     if (char === undefined) continue;
     const next = trimmed[i + 1];
@@ -157,8 +156,7 @@ function compileSegment(pattern: string): RegExp {
   let regStr = '';
   let inGroup = false;
   for (let i = 0; i < pattern.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const c = pattern[i];
     if (c === undefined) continue;
     if (c === '[' && !inGroup) {
@@ -265,16 +263,14 @@ export function matchPathGlob(glob: string, target: string): boolean {
   );
 
   const dp: boolean[][] = Array.from({ length: gParts.length + 1 }, () => Array(tParts.length + 1).fill(false));
-  // The table is built with `gParts.length + 1` rows, so the first row exists;
-  // the guard keeps the type honest rather than asserting it.
+  // The table is built with `gParts.length + 1` rows, so the first row exists
   const firstRow = dp[0];
   if (firstRow !== undefined) {
     firstRow[0] = true;
   }
 
   for (let i = 1; i <= gParts.length; i++) {
-    // Rows `i - 1` and `i` are in bounds by construction; the guard keeps the
-    // type honest rather than asserting it.
+    // Rows `i - 1` and `i` are in bounds by construction
     const row = dp[i];
     const prevRow = dp[i - 1];
     if (row === undefined || prevRow === undefined) continue;
@@ -289,8 +285,7 @@ export function matchPathGlob(glob: string, target: string): boolean {
       // Safe: only '**' segments compile to null, and this branch excludes '**'.
       const re = compiledParts[i - 1] as RegExp;
       for (let j = 1; j <= tParts.length; j++) {
-        // `j - 1` is in bounds, so this exists; the guard keeps the type
-        // honest rather than asserting it.
+        // `j - 1` is in bounds, so this exists
         const t = tParts[j - 1];
         if (t === undefined) continue;
         // Mirrors matchSegmentWildcard's fast-paths (literal and `*`) using the
@@ -302,7 +297,7 @@ export function matchPathGlob(glob: string, target: string): boolean {
   }
 
   // The table holds `gParts.length + 1` rows of `tParts.length + 1` cells, so
-  // the final cell exists; the fallback keeps the type honest.
+  // the final cell exists.
   const lastRow = dp[gParts.length];
   return lastRow?.[tParts.length] ?? false;
 }
