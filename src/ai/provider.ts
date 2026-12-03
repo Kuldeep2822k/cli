@@ -215,14 +215,12 @@ export function isLoopbackHost(hostname: string): boolean {
  * the raw spelling first would strand that fragment of the escaped occurrence.
  */
 export function describeForeignText(secret: string | undefined, text: string): string {
-  let masked = text;
-  if (secret && secret.length > 0) {
-    // `JSON.stringify` returns a quoted literal for every string, so the slice drops
-    // exactly the delimiters and leaves the spelling a JSON body would carry.
-    const escaped = JSON.stringify(secret).slice(1, -1);
-    if (escaped !== secret) masked = masked.split(escaped).join('***');
-    masked = masked.split(secret).join('***');
-  }
+  // The escaped spelling is masked first: it is the longer of the two and contains
+  // the raw one as a prefix when the key ends in backslashes, so masking the raw
+  // spelling first would strand that fragment of the escaped occurrence (#565 P3-04).
+  const escaped = secret !== undefined && secret.length > 0 ? JSON.stringify(secret).slice(1, -1) : '';
+  const unescaped = escaped.length > 0 && escaped !== secret ? text.split(escaped).join('***') : text;
+  const masked = maskSecret(secret, unescaped);
   const printable = masked
     // The same class the CLI display layer uses; `?` keeps the byte visible in
     // a message instead of silently shortening the text around it (INV-30).
@@ -519,7 +517,7 @@ function messagesFor(request: ChatRequest): ChatTurn[] {
  *
  * @example
  * ```typescript
- * const provider = OpenAICompatibleProvider.forConfig(loadConfig());
+ * const provider = new OpenAICompatibleProvider(resolveProviderSettings(loadConfig()));
  * const reply = await provider.complete({ messages: [{ role: 'user', content: 'ping' }] });
  * ```
  */
@@ -543,14 +541,6 @@ export class OpenAICompatibleProvider {
     this.transport = options.transport ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (options.signal !== undefined) this.callerSignal = options.signal;
-  }
-
-  /** Resolves settings from a config object and builds the provider for them. */
-  static forConfig(
-    config: PaleeConfig,
-    options: ProviderOptions = {}
-  ): OpenAICompatibleProvider {
-    return new OpenAICompatibleProvider(resolveProviderSettings(config, options.env), options);
   }
 
   /** The exact URL that will be called, so a 404 can be read as a base-URL mistake. */
