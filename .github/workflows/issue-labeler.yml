@@ -6,7 +6,6 @@ on:
 
 permissions:
   issues: write
-  actions: write
 
 jobs:
   label-issues:
@@ -153,7 +152,6 @@ jobs:
             }
 
             // --- Priority heuristics (mutually exclusive: P0 -> critical, P1 -> high, P2 -> medium, P3 -> low) ---
-            // Aligned with sync-project-fields.yml priorityFrom mapping.
             const priorityLabels = ['priority: critical', 'priority: high', 'priority: medium', 'priority: low', 'P1', 'P2', 'P3'];
             const hasExistingPriority = priorityLabels.some(p => existingLabels.has(p));
             if (!hasExistingPriority) {
@@ -220,16 +218,4 @@ jobs:
 
             if (toAdd.length === 0 && toRemove.length === 0) {
               console.log('No label changes needed.');
-            } else {
-              // Trigger a re-sync of project fields, since label changes made with the
-              // default GITHUB_TOKEN don't fire labeled/unlabeled events that would
-              // trigger sync-project-fields.yml automatically.
-              await github.rest.actions.createWorkflowDispatch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'sync-project-fields.yml',
-                ref: 'main',
-                inputs: { 'issue-number': String(issue.number) },
-              });
-              console.log('Triggered sync-project-fields for #' + issue.number);
             }
