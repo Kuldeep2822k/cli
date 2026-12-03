@@ -16,6 +16,8 @@ import { parseFrontmatterRule, readFailureRule } from '../src/validation/rules/p
 import { noDuplicateTopicIdRule } from '../src/validation/rules/no-duplicate-topic-id';
 import { noMissingDependencyRule } from '../src/validation/rules/no-missing-dependency';
 import { noDependencyCycleRule } from '../src/validation/rules/no-dependency-cycle';
+import { validTopicStatusRule } from '../src/validation/rules/valid-topic-status';
+import { compareCodeUnits } from '../src/validation/order';
 import type { ValidationContext } from '../src/validation/types';
 import type { LoadedTopic } from '../src/storage/loader';
 import type { ScannedNote } from '../src/types';
@@ -480,5 +482,37 @@ describe('no-dependency-cycle rule (ported from engine)', () => {
     );
     assert.strictEqual(truncation.ruleId, 'no-dependency-cycle');
     assert.strictEqual(truncation.severity, 'error');
+  });
+});
+
+/**
+ * #548 A33: the status rule interpolated the stored value with
+ * `JSON.stringify(raw) ?? String(raw)`, which renders YAML `.nan` as the
+ * literal `null` — valid lifecycle data elsewhere, so the finding read as
+ * though a legal value had been rejected.
+ */
+describe('valid-topic-status renders stored values without JSON null (#548 A33)', () => {
+  test('a NaN status is reported as NaN in the message and in details', () => {
+    const issues = validTopicStatusRule.run(
+      makeContext({ topics: [makeTopic({ frontmatter: { status: Number.NaN } })] })
+    );
+    assert.strictEqual(issues.length, 1);
+    const [issue] = issues;
+    assert.ok(issue !== undefined);
+    assert.match(issue.message, /: NaN \(allowed:/);
+    assert.strictEqual(issue.details?.actual, 'NaN');
+  });
+});
+
+/**
+ * #548 A34: the layer compared strings two ways — code-unit `<` in most rules and
+ * `localeCompare` in `safe-vault-paths`/`valid-topic-mastery`. One comparator
+ * now, and it must not follow the host locale.
+ */
+describe('validation finding order is code-unit (#548 A34)', () => {
+  test('compareCodeUnits sorts by UTF-16 code unit, not collation', () => {
+    assert.ok(compareCodeUnits('B', 'a') < 0, 'uppercase sorts before lowercase, unlike en collation');
+    assert.strictEqual(compareCodeUnits('a', 'a'), 0);
+    assert.ok(compareCodeUnits('é', 'z') > 0, 'non-ASCII compares by code unit too');
   });
 });

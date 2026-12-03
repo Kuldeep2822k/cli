@@ -31,6 +31,8 @@
 import type { ValidationRule, ValidationIssue } from '../types';
 import { isValidTopicId } from '../../engine/topic-id';
 import { isTopicNote } from '../managed-note';
+import { compareCodeUnits } from '../order';
+import { displayValue, formatDiagnosticValue } from '../../diagnostic-value';
 
 /** Reports topic notes whose raw palee_id violates the ID policy. */
 export const validTopicIdFormatRule: ValidationRule = {
@@ -59,17 +61,17 @@ export const validTopicIdFormatRule: ValidationRule = {
       issues.push({
         ruleId: 'valid-topic-id-format',
         severity: 'error',
-        message: `Invalid topic ID format on ${note.relativePath}: ${JSON.stringify(raw) ?? String(raw)} (expected T- plus lowercase kebab-case slug)`,
+        message: `Invalid topic ID format on ${note.relativePath}: ${formatDiagnosticValue(raw)} (expected T- plus lowercase kebab-case slug)`,
         file: note.relativePath,
         ...(typeof raw === 'string' ? { topicId: raw } : {}),
         field: 'palee_id',
         details: {
           expected: 'T- prefix plus lowercase kebab-case slug segments',
-          actual: raw,
+          actual: displayValue(raw),
         },
       });
     }
 
-    return issues.sort((a, b) => (a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0));
+    return issues.sort((a, b) => compareCodeUnits(a.file ?? '', b.file ?? ''));
   },
 };

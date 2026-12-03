@@ -28,6 +28,7 @@
 import type { ValidationRule, ValidationIssue } from '../types';
 import { computeTopicMastery, PILLAR_KEYS } from '../../engine/mastery';
 import { isValidAssessedAt } from './assessed-at';
+import { compareCodeUnits } from '../order';
 import { displayValue } from '../../diagnostic-value';
 
 /**
@@ -90,25 +91,19 @@ export const validTopicMasteryRule: ValidationRule = {
         return isShapedScore(value) ? value : undefined;
       });
 
-      // #36 jurisdiction: a present-but-malformed score is `undefined` after
-      // the isShapedScore guard above and must skip this rule — #36 owns
-      // shape errors so this rule never double-reports them. Since any
-      // absent pillar already caused an early skip, `scores` here is either
-      // all numbers (valid shapes) or contains a leading undefined (shape
-      // error), which is exactly the case this guard catches.
-      if (
-        scores.some((value, i) => {
-          // `SCORE_FIELDS` is a fixed 4-tuple and `scores` was mapped from it,
-          // so the index is always in bounds; the guard keeps the type honest
-          // rather than asserting it.
-          const field = SCORE_FIELDS[i];
-          if (field === undefined) return false;
-          const raw = topic.frontmatter[field];
-          return value === undefined && raw !== undefined && raw !== null;
-        })
-      ) {
-        continue;
-      }
+      // #36 jurisdiction: a present-but-malformed score is `undefined` after the
+      // isShapedScore guard above, and #36 owns shape errors — this rule must not
+      // double-report them. Absent pillars already caused the early skip above, so
+      // an `undefined` slot whose raw value is present is exactly that shape error.
+      // The slot is read without a separate bounds guard on purpose: an index that
+      // cannot exist yields `undefined` too, which is what this predicate expects.
+      const hasShapeError = SCORE_FIELDS.some(
+        (field, index) =>
+          scores[index] === undefined &&
+          topic.frontmatter[field] !== undefined &&
+          topic.frontmatter[field] !== null
+      );
+      if (hasShapeError) continue;
 
       // Invalid assessed_at belongs to #36 as well — a topic whose
       // assessment data has any shape problem is skipped here so a stale
@@ -176,10 +171,11 @@ export const validTopicMasteryRule: ValidationRule = {
       }
     }
 
-    // Deterministic report order: ascending topic ID, code-unit comparison.
-    issues.sort((a, b) =>
-      (a.topicId ?? '').localeCompare(b.topicId ?? '') ||
-      (a.file ?? '').localeCompare(b.file ?? '')
+    // Deterministic report order: ascending topic ID, then file path, code-unit.
+    issues.sort(
+      (a, b) =>
+        compareCodeUnits(a.topicId ?? '', b.topicId ?? '') ||
+        compareCodeUnits(a.file ?? '', b.file ?? '')
     );
 
     return issues;

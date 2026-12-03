@@ -30,6 +30,7 @@
 
 import type { ValidationRule } from '../types';
 import { findMissingDependencies } from '../../engine/dependency';
+import { compareCodeUnits } from '../order';
 import type { TopicNode } from '../../types';
 
 /** Reports dependencies that reference non-existent topic IDs. */
@@ -67,11 +68,12 @@ export const noMissingDependencyRule: ValidationRule = {
       // Engine reports in map insertion order; sort for determinism
       // independent of how the context was assembled.
       .sort((a, b) => {
-        const byTopic = a.topicId! < b.topicId! ? -1 : a.topicId! > b.topicId! ? 1 : 0;
+        const byTopic = compareCodeUnits(a.topicId ?? '', b.topicId ?? '');
         if (byTopic !== 0) return byTopic;
-        const am = a.details?.missing as string;
-        const bm = b.details?.missing as string;
-        return am < bm ? -1 : am > bm ? 1 : 0;
+        return compareCodeUnits(
+          String(a.details?.missing ?? ''),
+          String(b.details?.missing ?? '')
+        );
       });
   },
 };

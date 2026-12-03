@@ -41,6 +41,7 @@
  */
 
 import type { ValidationRule, ValidationIssue } from '../types';
+import { compareCodeUnits } from '../order';
 
 /**
  * True when a vault-relative path is genuinely inside the vault.
@@ -126,9 +127,10 @@ export const safeVaultPathsRule: ValidationRule = {
       }
     }
 
-    return issues.sort((a, b) =>
-      (a.file ?? '').localeCompare(b.file ?? '') ||
-      (a.topicId ?? '').localeCompare(b.topicId ?? '')
+    return issues.sort(
+      (a, b) =>
+        compareCodeUnits(a.file ?? '', b.file ?? '') ||
+        compareCodeUnits(a.topicId ?? '', b.topicId ?? '')
     );
   },
 };

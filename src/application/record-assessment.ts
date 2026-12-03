@@ -23,29 +23,47 @@ export const PILLARS = PILLAR_KEYS;
 
 export type Pillar = (typeof PILLARS)[number];
 
+/** Outcome of reading one stored pillar score: a value, or the refusal to explain. */
+type ScoreRangeResult = { ok: true; value: number } | { ok: false; error: string };
+
+/**
+ * The single rejection message for an unusable stored score.
+ *
+ * @param flag - The pillar whose stored value is unusable
+ * @param raw - The value exactly as it sits in the note
+ * @returns The user-facing error, naming the flag that would replace it
+ *
+ * @remarks
+ * Both failure branches in {@link readScoreRange} are the same sentence, so it is
+ * built once (#548 A40). The remedy belongs in the message because the note is
+ * the learner's: PALEE never guesses a replacement score.
+ */
+function storedScoreError(flag: string, raw: unknown): string {
+  return (
+    `Error: stored ${flag} score on this note is not a number between 0 and 1 ` +
+    `(received ${JSON.stringify(raw)}). Pass --${flag} to set it, or repair the note with palee validate.`
+  );
+}
+
 /**
  * Reads a pillar score already stored in a note, without clamping it. A stored
  * value outside `[0, 1]` is refused rather than silently clamped, because it
  * would otherwise feed a mastery contribution nobody entered and could open a
  * prerequisite gate.
+ *
+ * @param flag - The pillar being read
+ * @param raw - The stored frontmatter value for that pillar
+ * @returns `ok: true` with the normalized score, or `ok: false` with the refusal
  */
-function readScoreRange(flag: string, raw: unknown): { value?: number; error?: string } {
+function readScoreRange(flag: string, raw: unknown): ScoreRangeResult {
   if (typeof raw !== 'number' && typeof raw !== 'string') {
-    return {
-      error:
-        `Error: stored ${flag} score on this note is not a number between 0 and 1 ` +
-        `(received ${JSON.stringify(raw)}). Pass --${flag} to set it, or repair the note with palee validate.`,
-    };
+    return { ok: false, error: storedScoreError(flag, raw) };
   }
   const parsed = typeof raw === 'number' ? raw : Number(raw.trim());
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) {
-    return {
-      error:
-        `Error: stored ${flag} score on this note is not a number between 0 and 1 ` +
-        `(received ${JSON.stringify(raw)}). Pass --${flag} to set it, or repair the note with palee validate.`,
-    };
+    return { ok: false, error: storedScoreError(flag, raw) };
   }
-  return { value: normalizeScore(parsed) };
+  return { ok: true, value: normalizeScore(parsed) };
 }
 
 /**
@@ -94,8 +112,8 @@ export function buildAssessmentUpdate(
     const raw = frontmatter[pillar];
     if (raw === undefined || raw === null || raw === '') continue;
     const stored = readScoreRange(pillar, raw);
-    if (stored.error) return { ok: false, error: stored.error };
-    scores[pillar] = stored.value as number;
+    if (!stored.ok) return { ok: false, error: stored.error };
+    scores[pillar] = stored.value;
   }
   for (const [pillar, value] of parsed) {
     scores[pillar] = value;
