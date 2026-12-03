@@ -53,6 +53,35 @@ function gateIssues(frontmatter: Record<string, unknown>) {
   return runRules(makeContext([makeNote(frontmatter)]), GATE_RULES);
 }
 
+/**
+ * #548 A33: both rules interpolated the stored value with `JSON.stringify`, which
+ * renders YAML `.nan` as the literal `null` — a value that is valid elsewhere in
+ * these messages, so the finding read as though nothing were wrong.
+ */
+describe('non-finite values render as their spelling, never as null (#548 A33)', () => {
+  test('valid-palee-schema reports NaN in the message and in details', () => {
+    const issues = validPaleeSchemaRule.run(
+      makeContext([makeNote({ palee_schema: Number.NaN, palee_id: 'T-x' })])
+    );
+    assert.strictEqual(issues.length, 1);
+    const [issue] = issues;
+    assert.ok(issue !== undefined);
+    assert.match(issue.message, /got NaN/);
+    assert.strictEqual(issue.details?.actual, 'NaN');
+  });
+
+  test('valid-topic-id-format reports NaN in the message and in details', () => {
+    const issues = validTopicIdFormatRule.run(
+      makeContext([makeNote({ palee_schema: 1, palee_id: Number.NaN })])
+    );
+    assert.strictEqual(issues.length, 1);
+    const [issue] = issues;
+    assert.ok(issue !== undefined);
+    assert.match(issue.message, /on n\.md: NaN/);
+    assert.strictEqual(issue.details?.actual, 'NaN');
+  });
+});
+
 describe('palee_schema-only note: the #324 cross-rule contract', () => {
   test('surfaces exactly once — kind warning only, NO id-format error, nothing missing', () => {
     const issues = gateIssues({ palee_schema: 1, title: 'No ID' });

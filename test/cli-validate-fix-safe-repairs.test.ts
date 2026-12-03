@@ -316,7 +316,12 @@ describe('#323 validate --fix: derived views (valid-session-index / valid-hot-me
     await runInTempVault(async (vaultPath) => {
       writeTopic(vaultPath, 'alpha.md', { palee_id: 'T-alpha', topic_mastery: 0 });
       writeSession(vaultPath, 'S-20260830T100000-aaaa1111', 'T-alpha', '2026-08-30T10:00:00.000Z');
-      writeIndex(vaultPath, indexWithRefs(['S-ghost']));
+      // A corrupt index rather than a stale reference: since #548 A35 the
+      // reference check is skipped on an incomplete snapshot (a session that could
+      // not be read is indistinguishable from a stale entry), while the index's own
+      // state is still decidable from the file that was read. That finding is what
+      // motivates the rebuild the guard below must still refuse.
+      writeIndex(vaultPath, '---\npalee_schema: 1\ntype: [unclosed\n---\n# PALEE Session Index\n');
       const staleIndex = readIfPresent(vaultPath, '.palee/index.md');
       // A session note that cannot be read (a directory wearing a note's
       // name): the collector flags the snapshot incomplete.

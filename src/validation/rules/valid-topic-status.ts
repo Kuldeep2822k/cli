@@ -20,6 +20,8 @@
 
 import type { ValidationRule, ValidationIssue } from '../types';
 import { ALLOWED_TOPIC_STATUSES } from '../../engine/topic-id';
+import { compareCodeUnits } from '../order';
+import { displayValue, formatDiagnosticValue } from '../../diagnostic-value';
 
 const ALLOWED = new Set<string>(ALLOWED_TOPIC_STATUSES);
 
@@ -46,17 +48,17 @@ export const validTopicStatusRule: ValidationRule = {
       issues.push({
         ruleId: 'valid-topic-status',
         severity: 'error',
-        message: `Invalid status on ${topic.path}: ${JSON.stringify(raw) ?? String(raw)} (allowed: ${ALLOWED_TOPIC_STATUSES.join(', ')})`,
+        message: `Invalid status on ${topic.path}: ${formatDiagnosticValue(raw)} (allowed: ${ALLOWED_TOPIC_STATUSES.join(', ')})`,
         file: topic.path,
         topicId: topic.palee_id,
         field: 'status',
         details: {
-          actual: raw as unknown,
+          actual: displayValue(raw),
           allowed: [...ALLOWED_TOPIC_STATUSES],
         },
       });
     }
 
-    return issues.sort((a, b) => (a.topicId! < b.topicId! ? -1 : a.topicId! > b.topicId! ? 1 : 0));
+    return issues.sort((a, b) => compareCodeUnits(a.topicId ?? '', b.topicId ?? ''));
   },
 };

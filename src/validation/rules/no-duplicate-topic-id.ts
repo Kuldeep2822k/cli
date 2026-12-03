@@ -8,6 +8,7 @@
  */
 
 import type { ValidationIssue, ValidationRule } from '../types';
+import { compareCodeUnits } from '../order';
 
 /** Reports each topic ID that exists in more than one note. */
 export const noDuplicateTopicIdRule: ValidationRule = {
@@ -42,7 +43,7 @@ export const noDuplicateTopicIdRule: ValidationRule = {
 
     // Map iteration follows insertion order; sort by topic ID for
     // deterministic output across runs.
-    issues.sort((a, b) => (a.topicId! < b.topicId! ? -1 : a.topicId! > b.topicId! ? 1 : 0));
+    issues.sort((a, b) => compareCodeUnits(a.topicId ?? '', b.topicId ?? ''));
     return issues;
   },
 };

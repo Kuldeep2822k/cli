@@ -47,6 +47,7 @@
 
 import type { ValidationIssue, ValidationRule } from '../types';
 import { PALEE_IDENTITY_KEYS, SESSION_INDEX_TYPE, presentIdentityKeys } from '../managed-note';
+import { compareCodeUnits } from '../order';
 
 /** Reports managed notes whose kind cannot be identified from their identity fields. */
 export const validManagedNoteKindRule: ValidationRule = {
@@ -184,6 +185,6 @@ export const validManagedNoteKindRule: ValidationRule = {
       }
     }
 
-    return issues.sort((a, b) => (a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0));
+    return issues.sort((a, b) => compareCodeUnits(a.file ?? '', b.file ?? ''));
   },
 };

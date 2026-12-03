@@ -21,6 +21,8 @@
 import type { ValidationRule, ValidationIssue } from '../types';
 import { SUPPORTED_SCHEMA_VERSION } from '../../engine/topic-id';
 import { isManagedNote } from '../managed-note';
+import { compareCodeUnits } from '../order';
+import { displayValue, formatDiagnosticValue } from '../../diagnostic-value';
 
 /** Reports managed notes with missing or unsupported schema versions. */
 export const validPaleeSchemaRule: ValidationRule = {
@@ -54,10 +56,10 @@ export const validPaleeSchemaRule: ValidationRule = {
         issues.push({
           ruleId: 'valid-palee-schema',
           severity: 'error',
-          message: `Invalid palee_schema on ${note.relativePath}: expected integer ${SUPPORTED_SCHEMA_VERSION}, got ${JSON.stringify(actual)}`,
+          message: `Invalid palee_schema on ${note.relativePath}: expected integer ${SUPPORTED_SCHEMA_VERSION}, got ${formatDiagnosticValue(actual)}`,
           file: note.relativePath,
           field: 'palee_schema',
-          details: { actual },
+          details: { actual: displayValue(actual) },
         });
         continue;
       }
@@ -69,11 +71,11 @@ export const validPaleeSchemaRule: ValidationRule = {
           message: `Unsupported palee_schema ${actual} on ${note.relativePath} (supported: ${SUPPORTED_SCHEMA_VERSION})`,
           file: note.relativePath,
           field: 'palee_schema',
-          details: { actual },
+          details: { actual: displayValue(actual) },
         });
       }
     }
 
-    return issues.sort((a, b) => (a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0));
+    return issues.sort((a, b) => compareCodeUnits(a.file ?? '', b.file ?? ''));
   },
 };

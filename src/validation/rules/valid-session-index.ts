@@ -30,6 +30,10 @@
  *   half; completeness is deferred with it.
  *
  * A missing index never fails validation (fresh vaults have none).
+ *
+ * An incomplete snapshot (`readIncomplete`, #548 A35) reports the index's own
+ * state only: a session note that failed to read is indistinguishable from a
+ * stale index entry, so the reference check waits for a complete scan.
  */
 
 import type { ValidationRule, ValidationIssue } from '../types';
@@ -60,6 +64,12 @@ export const validSessionIndexRule: ValidationRule = {
       });
       return issues;
     }
+
+    // Reference findings need a complete snapshot: a session note that could not
+    // be read is indistinguishable from a stale index entry, so this rule reports
+    // only the index's own state when the scan is incomplete. `read-failure`
+    // reports the provisional snapshot instead (#548 A35).
+    if (context.readIncomplete) return issues;
 
     // Only confirmed session notes are index candidates.
     const confirmed = new Set(

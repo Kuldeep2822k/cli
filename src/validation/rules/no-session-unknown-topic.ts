@@ -25,9 +25,11 @@
  *   findings; judging a dangling reference against a garbage `topic_id`
  *   would be speculation.
  * - Drafts follow the same policy (issue: no explicit exemption).
- * - A vault with `readIncomplete` set may have lost the very topic
- *   note a session references — findings stay warnings either way,
- *   and the read-failure warning reports the provisional snapshot.
+ * - A vault with `readIncomplete` set reports nothing: the topic a session
+ *   names may be exactly the note that failed to read, so a dangling reference
+ *   would be speculation over a provisional scan. Then `read-failure` is the
+ *   one finding that tells the learner their snapshot is incomplete (#548 A35,
+ *   the same policy `valid-hot-memory` applies to its reference checks).
  */
 
 import type { ValidationRule, ValidationIssue } from '../types';
@@ -60,6 +62,10 @@ export const noSessionUnknownTopicRule: ValidationRule = {
   fixable: 'manual',
   run(context) {
     const issues: ValidationIssue[] = [];
+
+    // A missing topic note is only evidence when the scan was complete; a
+    // `readIncomplete` vault may have lost the very note this rule would blame.
+    if (context.readIncomplete) return issues;
 
     const topicIds = new Set<string>(context.topics.map((topic) => topic.palee_id));
 

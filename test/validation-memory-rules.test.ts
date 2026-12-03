@@ -896,6 +896,18 @@ describe('no-session-unknown-topic rule (#42)', () => {
     assert.ok(firstIssue !== undefined);
     assert.strictEqual(firstIssue.topicId, 'T-missing');
   });
+
+  test('an incomplete snapshot reports nothing (#548 A35)', () => {
+    // The topic a session names may be the note that failed to read, so a
+    // dangling reference over a provisional scan is speculation; read-failure
+    // is the finding that reports the incomplete snapshot itself.
+    const context = makeContext({
+      readIncomplete: true,
+      topics: [],
+      sessions: [makeSession({ sessionId: 'S-1', frontmatter: confirmedFrontmatter('S-1', 'T-missing') })],
+    });
+    assert.deepStrictEqual(noSessionUnknownTopicRule.run(context), []);
+  });
 });
 
 describe('valid-session-index rule (#44)', () => {
@@ -925,6 +937,26 @@ describe('valid-session-index rule (#44)', () => {
     assert.strictEqual(firstIssue.severity, 'warning');
     assert.strictEqual(firstIssue.file, '.palee/index.md');
     assert.strictEqual(firstIssue.details?.missingSession, 'S-gone');
+  });
+
+  test('an incomplete snapshot skips the reference check but keeps the index state (#548 A35)', () => {
+    // A session note that failed to read is indistinguishable from a stale index
+    // entry, so the reference check waits for a complete scan. The index's own
+    // state is still decidable from the file that was read.
+    const stale = makeContext({
+      readIncomplete: true,
+      sessions: [],
+      sessionIndex: { state: 'ok', refs: ['S-gone'] } as SessionIndexRead,
+    });
+    assert.deepStrictEqual(validSessionIndexRule.run(stale), []);
+
+    const corrupt = makeContext({
+      readIncomplete: true,
+      sessionIndex: { state: 'corrupt', refs: null, parseError: 'bad YAML' } as SessionIndexRead,
+    });
+    const issues = validSessionIndexRule.run(corrupt);
+    assert.strictEqual(issues.length, 1);
+    assert.strictEqual(issues[0]?.ruleId, 'valid-session-index');
   });
 
   test('index reference to a draft session is unknown (drafts are never indexed)', () => {

@@ -8,6 +8,7 @@
  */
 
 import type { ValidationRule } from '../types';
+import { compareCodeUnits } from '../order';
 
 /** Reports every note whose frontmatter could not be parsed. */
 export const parseFrontmatterRule: ValidationRule = {
@@ -25,7 +26,7 @@ export const parseFrontmatterRule: ValidationRule = {
         file: note.relativePath,
         details: { parserMessage: note.parseError },
       }))
-      .sort((a, b) => (a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0));
+      .sort((a, b) => compareCodeUnits(a.file ?? '', b.file ?? ''));
   },
 };
 
@@ -72,7 +73,7 @@ export const readFailureRule: ValidationRule = {
       details: { readError: error.readError },
     }));
     return [...noteFailures, ...sessionFailures, ...componentFailures].sort((a, b) =>
-      a.file! < b.file! ? -1 : a.file! > b.file! ? 1 : 0
+      compareCodeUnits(a.file ?? '', b.file ?? '')
     );
   },
 };
