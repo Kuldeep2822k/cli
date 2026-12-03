@@ -14,8 +14,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import readline from 'readline';
 import { loadConfig } from './config';
+import { promptConfirmation } from './prompt';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import {
@@ -492,25 +492,7 @@ async function roadmapCommand(options: RoadmapOptions): Promise<void> {
       console.log('Auto-confirmed via --yes.');
       await importRoadmapTopics({ ...writeCtx, vaultPath });
     } else {
-      console.log('Proceed? (y/N): ');
-      const rl = readline.createInterface({
-        input: process.stdin,
-        output: process.stdout,
-      });
-
-      // readline stops calling the question callback once stdin reaches EOF, so a
-      // run whose input ends here would wait on a promise that never settles and
-      // exit 0 having written nothing. An empty answer already means "Aborted."
-      const answer = await new Promise<string>((resolve) => {
-        const onEof = (): void => resolve('');
-        rl.once('close', onEof);
-        rl.question('', (text) => {
-          rl.off('close', onEof);
-          resolve(text);
-        });
-      });
-      rl.close();
-      if (answer.trim().toLowerCase() !== 'y') {
+      if (!(await promptConfirmation('Proceed? (y/N): '))) {
         console.log('Aborted.');
         return;
       }

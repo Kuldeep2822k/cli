@@ -12,7 +12,7 @@ import { MASTERY_THRESHOLD } from '../engine/mastery';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { summarizeMastery } from '../application/mastery-summary';
 import { Difficulty, ProgressOptions } from '../types';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 
 
 
@@ -102,11 +102,15 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
     const vaultPath = validateVaultPath(config.vaultPath, { json: jsonMode });
     if (!vaultPath) return;
 
+    // An empty `--topic ""` is "no filter", not a query that matches everything
+    // (#548 A20); the one normalizer decides that for every command.
+    const topicQuery = normalizeTopicOption(options.topic);
+
     // P3-06: `progress` never reads a note body, so it loads metadata only —
     // one bounded frontmatter read per note instead of a full-body read + hash.
     const loaded = loadTopicMetadata(vaultPath);
 
-    if (loaded.length === 0 && !options.topic) {
+    if (loaded.length === 0 && topicQuery === undefined) {
       if (jsonMode) {
         console.log(JSON.stringify({
           active_topic_count: 0,
@@ -136,14 +140,14 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
     }
 
 
-    if (options.topic) {
-      const resolution = resolveTopicQuery(loaded, options.topic);
+    if (topicQuery !== undefined) {
+      const resolution = resolveTopicQuery(loaded, topicQuery);
 
       if (resolution.kind === 'none') {
         if (jsonMode) {
-          console.error(JSON.stringify({ error: `Topic not found: ${options.topic}` }));
+          console.error(JSON.stringify({ error: `Topic not found: ${topicQuery}` }));
         } else {
-          console.error(`Error: Topic not found: ${options.topic}`);
+          console.error(`Error: Topic not found: ${topicQuery}`);
         }
         process.exitCode = ExitCode.Usage;
         return;
@@ -155,11 +159,11 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
       if (resolution.kind === 'ambiguous') {
         if (jsonMode) {
           console.error(JSON.stringify({
-            error: `Multiple topics match: ${options.topic}`,
+            error: `Multiple topics match: ${topicQuery}`,
             matches: resolution.candidates.map((c) => c.palee_id),
           }));
         } else {
-          console.error(`Error: Multiple topics match "${options.topic}":`);
+          console.error(`Error: Multiple topics match "${topicQuery}":`);
           for (const c of resolution.candidates) {
             console.error(`  - ${sanitizeForDisplay(c.palee_id)}: ${sanitizeForDisplay(c.title)}`);
           }

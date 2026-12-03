@@ -2,7 +2,7 @@ import fs from 'fs';
 import { loadConfig } from './config';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 import { programName } from './program-name';
 import { sanitizeForDisplay } from './display-safety';
 import {
@@ -35,6 +35,14 @@ import { NodeError, ReviewOptions } from '../types';
  */
 async function reviewCommand(topicQuery: string, qualityStr: string, options: ReviewOptions = {}): Promise<void> {
   try {
+    // `review ""` names nothing, and passing it on would match every topic by
+    // substring (#548 A20). Refuse before the vault is even resolved.
+    const query = normalizeTopicOption(topicQuery);
+    if (query === undefined) {
+      console.error('Error: No topic specified');
+      process.exitCode = ExitCode.Usage;
+      return;
+    }
     if (!/^[0-5]$/.test(qualityStr)) {
       console.error('Error: Quality must be an integer from 0 to 5');
       process.exitCode = ExitCode.Usage;
@@ -50,16 +58,16 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     if (!target) return;
     const vaultPath = target.vaultPath;
     const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    const resolution = resolveTopicQuery(loaded, query);
 
     if (resolution.kind === 'none') {
-      console.error(`Error: No topic found matching "${topicQuery}"`);
+      console.error(`Error: No topic found matching "${query}"`);
       process.exitCode = ExitCode.Usage;
       return;
     }
 
     if (resolution.kind === 'ambiguous') {
-      console.error(`Error: Multiple topics match "${topicQuery}":`);
+      console.error(`Error: Multiple topics match "${query}":`);
       for (const c of resolution.candidates) {
         console.error(`  - ${sanitizeForDisplay(c.palee_id)}: ${sanitizeForDisplay(c.title)}`);
       }

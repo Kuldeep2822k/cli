@@ -582,6 +582,12 @@ describe('CLI Command In-Process Exit Codes & Coverage', () => {
       // reaches: readline closes the interface without calling the question
       // callback, so the run waited on a promise that could not settle and exited 0
       // with nothing imported and nothing said about why (#565).
+      //
+      // The prompt itself moved to `src/cli/prompt.ts` (#548 A15/A43), which writes
+      // it through the stream readline was given rather than through `console.log`,
+      // so this test captures `stdout.write` to see it and `console.log` for the
+      // handler's own lines. The shared prompt's answer semantics (y/yes, EOF,
+      // Ctrl+C) are pinned in `test/cli-prompt.test.ts`.
       saveConfig({ vaultPath: vaultDir });
       const eofRoadmap = path.join(tempDir, 'eof-roadmap.yaml');
       fs.writeFileSync(
@@ -592,7 +598,9 @@ describe('CLI Command In-Process Exit Codes & Coverage', () => {
       const { Readable } = await import('node:stream');
       const realStdin = process.stdin;
       const realLog = console.log;
+      const realWrite = process.stdout.write;
       const lines: string[] = [];
+      const promptBytes: string[] = [];
       const prevIsTTY = process.stdout.isTTY;
       Object.defineProperty(process.stdout, 'isTTY', { value: false, configurable: true });
       Object.defineProperty(process, 'stdin', {
@@ -603,24 +611,21 @@ describe('CLI Command In-Process Exit Codes & Coverage', () => {
       console.log = (...args: unknown[]) => {
         lines.push(args.map((a) => String(a)).join(' '));
       };
+      process.stdout.write = ((chunk: unknown) => {
+        promptBytes.push(String(chunk));
+        return true;
+      }) as typeof process.stdout.write;
       try {
         await roadmapCommand({ from: eofRoadmap });
       } finally {
         console.log = realLog;
+        process.stdout.write = realWrite;
         Object.defineProperty(process, 'stdin', { value: realStdin, configurable: true, writable: true });
         Object.defineProperty(process.stdout, 'isTTY', { value: prevIsTTY, configurable: true });
       }
 
-      assert.match(lines.join('\n'), /Proceed\? \(y\/N\): /, 'the run really reached the question');
+      assert.match(promptBytes.join(''), /Proceed\? \(y\/N\): /, 'the run really reached the question');
       assert.match(lines.join('\n'), /Aborted\./, 'EOF declines, the same way an empty answer does');
-      // The opposite of the adopt and adopt-undo EOF pins (#565 review): this prompt
-      // path writes no newline of its own, so within the captured output the decline
-      // follows the prompt line directly and nothing blank is left after it.
-      assert.match(
-        lines.join('\n'),
-        /Proceed\? \(y\/N\): \nAborted\./,
-        'the prompt line is followed by the decline, with nothing written between them'
-      );
       assert.strictEqual(lines[lines.length - 1], 'Aborted.', 'and the run ends on the decline line');
       assert.strictEqual(process.exitCode, undefined, 'a declined import leaves the exit code untouched');
       assert.ok(

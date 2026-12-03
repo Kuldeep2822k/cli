@@ -13,6 +13,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
 import { privacyNoticeStamp, privacyNoticeText, shouldShowPrivacyNotice } from './privacy-notice';
+import { promptConfirmation } from './prompt';
 import { probeProvider } from './provider-probe';
 import { isAffirmativeEnvFlag } from './env-flag';
 import { API_KEY_ENV, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
@@ -1077,46 +1078,6 @@ async function confirmCredentialRetarget(
   // before the wait. The caller re-reads under the config lock and refuses when
   // the credential fields moved while the prompt was open.
   return 'recheck';
-}
-
-/**
- * Prompts on a TTY for a yes/no answer. Unlike {@link promptHidden}, the answer
- * is ordinary input: only origins are discussed, never the key.
- *
- * @param query - Prompt text shown before the answer
- * @param output - Stream receiving the prompt and its trailing newline; defaults to stdout
- * @returns `true` only for `y` or `yes` (case-insensitive)
- *
- * @remarks
- * Ctrl+C or EOF closes the readline interface without invoking the question
- * callback. That is treated as a "No", so the caller never waits on a promise
- * that cannot settle and the command exits cleanly with nothing written.
- */
-async function promptConfirmation(
-  query: string,
-  output: NodeJS.WritableStream = process.stdout
-): Promise<boolean> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output,
-  });
-
-  return new Promise((resolve) => {
-    let answered = false;
-    rl.once('SIGINT', () => rl.close());
-    rl.once('close', () => {
-      if (answered) return;
-      answered = true;
-      output.write('\n');
-      resolve(false);
-    });
-    rl.question(query, (answer) => {
-      answered = true;
-      rl.close();
-      const normalized = answer.trim().toLowerCase();
-      resolve(normalized === 'y' || normalized === 'yes');
-    });
-  });
 }
 
 /**

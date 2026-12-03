@@ -36,6 +36,36 @@ function normalizeTopicPath(value: string): string {
 }
 
 /**
+ * Reads a `--topic` value as the query the learner meant, or `undefined` when
+ * they named nothing.
+ *
+ * @param value - The parsed `--topic` value: `undefined` when the flag was not
+ * passed, and possibly `''` or whitespace when a shell expansion produced
+ * nothing
+ * @returns The trimmed query, or `undefined` when there is nothing to resolve
+ *
+ * @remarks
+ * #548 A20: an empty `--topic ""` meant three different things. `progress`
+ * treated it as the flag being absent, `session` guarded it explicitly, and
+ * `review`/`assess` passed it straight to {@link resolveTopicQuery}, where
+ * `includes('')` matches every topic — an ambiguity error on a multi-topic
+ * vault and, on a single-topic vault, a review recorded against a topic the
+ * learner never named. One rule now: an empty or whitespace-only value names
+ * nothing. A command whose `--topic` is optional treats it as absent; a command
+ * that requires a query refuses with exit `2` before it reads the vault.
+ *
+ * @example
+ * ```typescript
+ * const query = normalizeTopicOption(options.topic);
+ * const resolution = query === undefined ? null : resolveTopicQuery(loaded, query);
+ * ```
+ */
+function normalizeTopicOption(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
+}
+
+/**
  * Resolves a topic query — a `palee_id`, a title substring, or the exact vault
  * path the CLI itself printed for a topic — to the topic the learner meant.
  *
@@ -96,5 +126,5 @@ function resolveTopicQuery<T extends TopicMetadata>(
   return { kind: 'single', topic: found };
 }
 
-export { resolveTopicQuery };
+export { normalizeTopicOption, resolveTopicQuery };
 export type { TopicQueryResolution };

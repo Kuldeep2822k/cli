@@ -2,7 +2,7 @@ import fs from 'fs';
 import { loadConfig } from './config';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 import {
   loadTopics,
   parseFrontmatter,
@@ -158,6 +158,15 @@ function printAssessmentEffect(
  */
 async function assessCommand(topicQuery: string, options: AssessOptions = {}): Promise<void> {
   try {
+    // `assess ""` names nothing, and passing it on would match every topic by
+    // substring (#548 A20). Refuse before the vault is even resolved.
+    const query = normalizeTopicOption(topicQuery);
+    if (query === undefined) {
+      console.error('Error: No topic specified');
+      process.exitCode = ExitCode.Usage;
+      return;
+    }
+
     const given = PILLARS.filter((p) => options[p] !== undefined);
     if (given.length === 0) {
       console.error('Error: assess needs at least one pillar score');
@@ -186,16 +195,16 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     if (!target) return;
     const vaultPath = target.vaultPath;
     const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    const resolution = resolveTopicQuery(loaded, query);
 
     if (resolution.kind === 'none') {
-      console.error(`Error: No topic found matching "${topicQuery}"`);
+      console.error(`Error: No topic found matching "${query}"`);
       process.exitCode = ExitCode.Usage;
       return;
     }
 
     if (resolution.kind === 'ambiguous') {
-      console.error(`Error: Multiple topics match "${topicQuery}":`);
+      console.error(`Error: Multiple topics match "${query}":`);
       for (const c of resolution.candidates) {
         console.error(`  - ${sanitizeForDisplay(c.palee_id)}: ${sanitizeForDisplay(c.title)}`);
       }

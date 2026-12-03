@@ -34,7 +34,7 @@ import {
   formatCheckpointMarker,
 } from '../storage';
 import type { LoadedTopic } from '../storage';
-import { resolveTopicQuery } from './topic-query';
+import { normalizeTopicOption, resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
 /**
@@ -435,10 +435,9 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       // Without the flag there is nothing to validate yet: the hot-memory fallback
       // stays where it is below, so the `hot.md` read order that
       // `test/session-hot-reads.test.ts` characterizes is untouched.
+      const explicitTopic = normalizeTopicOption(options.topic);
       const explicitOutcome =
-        options.topic && options.topic.trim().length > 0
-          ? resolveSessionTopicResolution(vaultPath, options.topic)
-          : null;
+        explicitTopic === undefined ? null : resolveSessionTopicResolution(vaultPath, explicitTopic);
       if (explicitOutcome && isSessionTopicFailure(explicitOutcome)) {
         reportUnresolvedSessionTopic(explicitOutcome, jsonMode);
         return;
@@ -484,7 +483,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? explicitOutcome.kind === 'topic'
           ? explicitOutcome.topicId
           : null
-        : resolveSessionTopic(vaultPath, options.topic);
+        : resolveSessionTopic(vaultPath, explicitTopic);
 
       // #546: with no --topic and no active topic in hot.md there is nothing to open
       // a session for. The old flow fell through to the success banner and exit 0
@@ -587,7 +586,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'draft') {
-      const topicOutcome = resolveSessionTopicResolution(vaultPath, options.topic, { tolerateActiveTopic: true });
+      const topicOutcome = resolveSessionTopicResolution(
+        vaultPath,
+        normalizeTopicOption(options.topic),
+        { tolerateActiveTopic: true }
+      );
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;
@@ -650,7 +653,11 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'end') {
-      const topicOutcome = resolveSessionTopicResolution(vaultPath, options.topic, { tolerateActiveTopic: true });
+      const topicOutcome = resolveSessionTopicResolution(
+        vaultPath,
+        normalizeTopicOption(options.topic),
+        { tolerateActiveTopic: true }
+      );
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;

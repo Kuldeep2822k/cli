@@ -8,9 +8,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import readline from 'readline';
 import { loadConfig } from './config';
-import { validateVaultPath } from './onboarding';
+import { promptConfirmation } from './prompt';
+import { resolveVaultTarget } from './vault-echo';
 import { sanitizeForDisplay, sanitizePathForDisplay } from './display-safety';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import {
@@ -112,37 +112,6 @@ interface RollbackRecord {
 interface DerivedViewRef {
   paleeId: string;
   location: string;
-}
-
-/**
- * Prompts for confirmation on stdin, exactly as batch adoption does.
- *
- * @param message - Question to display
- * @returns `true` only when the answer is `y` or `yes`; `false` when stdin reaches
- * EOF before an answer, so a run that cannot be confirmed declines rather than
- * waiting on a promise readline will never settle.
- */
-async function promptConfirmation(message: string): Promise<boolean> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-
-  return new Promise((resolve) => {
-    let answered = false;
-    rl.once('close', () => {
-      if (answered) return;
-      answered = true;
-      process.stdout.write('\n');
-      resolve(false);
-    });
-    rl.question(message, (answer) => {
-      answered = true;
-      rl.close();
-      const normalized = answer.trim().toLowerCase();
-      resolve(normalized === 'y' || normalized === 'yes');
-    });
-  });
 }
 
 /**
@@ -616,8 +585,14 @@ function usageRefusal(options: AdoptOptions): string | null {
 async function adoptUndoCommand(targetPath?: string, options: AdoptOptions = {}): Promise<void> {
   try {
     const config = loadConfig();
-    const vaultPath = validateVaultPath(config.vaultPath);
-    if (!vaultPath) return;
+    // `adopt --undo` was the one mutating command that did not name its vault
+    // (#548 A13). With `PALEE_CONFIG_DIR` unset, a scripted reversal silently
+    // stripped PALEE's keys out of whatever vault the per-user default config
+    // happened to point at. `json: false` keeps PALEE_JSON from switching this
+    // human-only command's vault refusal to JSON above prose results.
+    const target = resolveVaultTarget(config, { json: false });
+    if (!target) return;
+    const vaultPath = target.vaultPath;
 
     const refusal = usageRefusal(options);
     if (refusal !== null) {

@@ -78,8 +78,8 @@ To prevent file corruption during system crashes, power interruptions, or incomp
 
 On Windows filesystems, file locks held briefly by virus scanners, search indexers, or cloud sync clients can cause transient `EPERM` or `EBUSY` exceptions during rename. `atomicWrite` implements an exponential backoff retry loop:
 - **Attempts**: Up to 5 attempts (`WINDOWS_RETRY_ATTEMPTS = 5`).
-- **Initial Delay**: 50 ms (`WINDOWS_RETRY_INITIAL_DELAY = 50`), doubling each retry (`WINDOWS_RETRY_MULTIPLIER = 2`) with $\pm 25\%$ jitter (`WINDOWS_RETRY_JITTER = 0.25`), capped at 300 ms.
-- **Cleanup**: If all retries are exhausted, temporary files are cleaned up (`fs.unlinkSync(tempPath)`) and the error is rethrown. This runs only on a *handled* error: a process killed by a signal reaches neither this branch nor any `finally`, because no handler exists on the write path (the only `SIGINT` listener in `src/` closes a readline prompt in `src/cli/config.ts`) — which is the residue step 2 above reclaims.
+- **Initial Delay**: 50 ms (`WINDOWS_RETRY_INITIAL_DELAY_MS = 50`), doubling each retry (`WINDOWS_RETRY_MULTIPLIER = 2`) with $\pm 25\%$ jitter (`WINDOWS_RETRY_JITTER = 0.25`), capped at 300 ms (`WINDOWS_RETRY_MAX_DELAY_MS = 300`). The policy lives in [src/storage/retry-policy.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/retry-policy.ts), which exports `windowsRetryDelay`; `atomicWrite` still implements the retry loop.
+- **Cleanup**: If all retries are exhausted, temporary files are cleaned up (`fs.unlinkSync(tempPath)`) and the error is rethrown. This runs only on a *handled* error: a process killed by a signal reaches neither this branch nor any `finally`, because no handler exists on the write path (the only `SIGINT` listener in `src/` closes a readline prompt in `src/cli/prompt.ts`) — which is the residue step 2 above reclaims.
 
 ### Read Cap on the Write Paths
 
@@ -173,7 +173,7 @@ Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/m
 | Exit Code 4 Mapping | `isConflictError(e)` | Identifies OCC/Lock conflict errors to set `process.exitCode = 4` [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts) |
 | CST Parser | `parseDocument` | YAML parser that maintains node positions and comments [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) |
 | Safe Temp Path | `tempPath` | Constructed using `process.pid` to avoid collisions [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts) |
-| Backoff Strategy | `WINDOWS_RETRY_MULTIPLIER` | Factor for exponential delay between Windows retries [src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts) |
+| Backoff Strategy | `WINDOWS_RETRY_MULTIPLIER` | Factor for exponential delay between Windows retries [src/storage/retry-policy.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/retry-policy.ts) |
 | Integrity Hash | `computeFingerprint()` | SHA-256 digest used for fingerprints and lock verification [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts) |
 
 Sources: [src/storage/frontmatter.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/frontmatter.ts)[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/atomic-write.ts)
