@@ -63,9 +63,14 @@ export class UnresolvedWikilinkError extends Error {
   /** The link target as written (anchor/`.md` already stripped) */
   readonly link: string;
 
-  /** @param link - The link target as written (anchor/`.md` already stripped) */
-  constructor(link: string) {
-    super(`Unresolved wikilink [[${link}]]: no matching note in the vault`);
+  /**
+   * @param link - The link target as written (anchor/`.md` already stripped)
+   * @param reason - Why the link did not resolve, appended to the message.
+   * Defaults to the ordinary miss so every caller that passes only `link`
+   * keeps exactly the message it has always produced.
+   */
+  constructor(link: string, reason: string = 'no matching note in the vault') {
+    super(`Unresolved wikilink [[${link}]]: ${reason}`);
     this.name = 'UnresolvedWikilinkError';
     this.link = link;
   }
@@ -202,7 +207,8 @@ export function canonicalizeVaultRoot(vaultPath: string): CanonicalVaultRoot {
  * @param target - The link target as written, carried into the refusal
  * @returns `true` only when `absolute` is an existing regular file
  * @throws {UnresolvedWikilinkError} When the probe fails for any reason other
- * than absence
+ * than absence; the refusal says the target could not be inspected, because
+ * claiming it does not exist would be false
  *
  * @remarks
  * This replaces the two `existsSync(p) && statSync(p).isFile()` sites, which
@@ -225,7 +231,7 @@ function isRegularFile(absolute: string, target: string): boolean {
     if (code === 'ENOENT' || code === 'ENOTDIR') {
       return false;
     }
-    throw new UnresolvedWikilinkError(target);
+    throw new UnresolvedWikilinkError(target, 'the target could not be inspected');
   }
 }
 

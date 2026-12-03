@@ -150,6 +150,10 @@ describe('Wikilink Resolution (Issue #73, INV-48)', () => {
         (err: unknown) => {
           assert.ok(err instanceof UnresolvedWikilinkError);
           assert.strictEqual((err as UnresolvedWikilinkError).link, 'no-such-note');
+          // A plain miss keeps the original wording — the target really has no
+          // matching note — and must not claim the target was uninspectable.
+          assert.match((err as UnresolvedWikilinkError).message, /no matching note in the vault/);
+          assert.doesNotMatch((err as UnresolvedWikilinkError).message, /could not be inspected/);
           return true;
         }
       );
@@ -398,6 +402,10 @@ describe('Wikilink Resolution (Issue #73, INV-48)', () => {
           (err: unknown) => {
             assert.ok(err instanceof UnresolvedWikilinkError);
             assert.strictEqual((err as UnresolvedWikilinkError).link, 'assets/diagram.png');
+            // The target exists but cannot be inspected: saying it has "no
+            // matching note in the vault" would be false.
+            assert.match((err as UnresolvedWikilinkError).message, /could not be inspected/);
+            assert.doesNotMatch((err as UnresolvedWikilinkError).message, /no matching note in the vault/);
             return true;
           },
           'an uninspectable target must fail closed instead of hijacking a namesake'
