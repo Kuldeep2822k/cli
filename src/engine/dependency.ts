@@ -2,8 +2,10 @@
  * Dependency Graph Engine
  *
  * @remarks
- * Analyzes topic prerequisite dependency graphs, executes depth-first cycle detection,
- * verifies prerequisite satisfaction thresholds, and determines which topics are ready for study.
+ * Analyzes topic prerequisite dependency graphs: cycle detection over iterative
+ * Tarjan strongly connected components (plus Johnson-style enumeration when every
+ * distinct loop is needed, and a direct search when one answer suffices),
+ * prerequisite-satisfaction thresholds, and the readiness frontier.
  */
 
 import { TopicNode, ValidationError, MissingDependencyValidationError, ValidationResult, isAdvisoryDependsOnSource } from '../types';
@@ -517,9 +519,13 @@ function computeSccs(edges: Map<string, string[]>): string[][] {
  * output — the lexicographically smallest canonical path — but finds it by
  * direct search instead of enumerating every cycle, in O(V·(V+E)) worst
  * case (cycle length × per-step feasibility scan), never exponential in the
- * cycle count. `roadmap` and the `no-dependency-cycle` validation rule feed
- * CLI commands, so this wrapper must stay bounded no matter how dense the
- * graph is (#79).
+ * cycle count (#79).
+ *
+ * No CLI command reaches this one-answer form: `roadmap`, `adopt-plan`, the
+ * interactive `plan` and the `no-dependency-cycle` validation rule all call
+ * {@link detectCyclesBounded}, which caps the enumeration and reports
+ * `truncated`. This is the library-level helper for a caller that wants a
+ * single cycle without a cap.
  *
  * Why the smallest cyclic node leads: every canonical cycle is rotated to
  * start at its minimum member, so the overall winner starts at the minimum

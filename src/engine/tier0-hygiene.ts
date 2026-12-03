@@ -26,6 +26,8 @@
  * "chain as a lesson".
  */
 
+import { compareStrings, PHASE_KEYWORDS } from './lesson-order';
+
 /** Role a note may play in batch adoption or an auto-chain plan after Tier-0 hygiene. */
 export type Tier0Class = 'backbone' | 'leaf' | 'excluded';
 
@@ -269,6 +271,149 @@ export function stemOf(basename: string): string {
     return '';
   }
   return basename.slice(0, -3).toLowerCase();
+}
+
+/** Names that assess a lesson, so they follow it rather than precede it. */
+const ASSIGNMENT_LAST_PREFIXES = ['assignment', 'quiz', 'solution'] as const;
+
+/** Rank a basename gets inside its own directory under {@link compareLessonOrderTier0}. */
+interface LessonOrderRank {
+  /** 0 README-class, 1 numeric, 2 phase, 3 other, 4 homework/solution last */
+  rank: 0 | 1 | 2 | 3 | 4;
+  /** Lesson number for a numeric prefix, `-1` otherwise */
+  n: number;
+  /** Index into `deep-dive → lab → exam` for a phase name, `-1` otherwise */
+  phase: number;
+}
+
+/** Word-boundary keyword match: `lab-01`, `exam.md`, `lab notes` qualify; `labnotes` does not. */
+function hasKeywordPrefix(name: string, kw: string): boolean {
+  return (
+    name === kw ||
+    name.startsWith(kw + '-') ||
+    name.startsWith(kw + '_') ||
+    name.startsWith(kw + '.') ||
+    name.startsWith(kw + ' ')
+  );
+}
+
+/**
+ * Stem the lesson-ordering rules read: the lowercased basename with a trailing
+ * `.md` removed, any other extension kept.
+ *
+ * @remarks
+ * Deliberately not {@link stemOf}. Empty stem is a *classification* verdict
+ * ("a non-markdown file is not a note", #330), while ordering is a naming
+ * question: the TOC tier re-sorts author-enumerated lists that can name an
+ * extensionless `README` or a `.txt` lab, and those names still state where
+ * they belong. Reading them through `stemOf` collapsed every rank to "other",
+ * which the TOC tier fixed for its own copy and pins in
+ * `test/engine-toc-chain.test.ts`; both callers now share this stem instead.
+ */
+function lessonStemOf(basename: string): string {
+  const lower = basename.toLowerCase();
+  return lower.endsWith('.md') ? lower.slice(0, -3) : lower;
+}
+
+/**
+ * Ranks one basename inside its directory: README-class first, then numeric
+ * lesson prefixes, then `deep-dive` / `lab` / `exam` in that order, then any
+ * remaining name, with homework last so a lesson never depends on its own
+ * assignment.
+ *
+ * @param basename - The note's filename, extension included
+ * @returns The rank, plus the lesson number or phase index where the name states one
+ */
+export function tier0LessonRank(basename: string): LessonOrderRank {
+  const stem = lessonStemOf(basename);
+  if (inList(README_CLASS_STEMS, stem)) {
+    return { rank: 0, n: -1, phase: -1 };
+  }
+  const number = parseStemNumber(stem);
+  if (number !== null) {
+    return { rank: 1, n: number, phase: -1 };
+  }
+  for (let i = 0; i < PHASE_KEYWORDS.length; i++) {
+    // `i` is in bounds, so this exists; the guard keeps the type honest
+    // rather than asserting it.
+    const kw = PHASE_KEYWORDS[i];
+    if (kw !== undefined && hasKeywordPrefix(stem, kw)) {
+      return { rank: 2, n: -1, phase: i };
+    }
+  }
+  for (const kw of ASSIGNMENT_LAST_PREFIXES) {
+    if (hasKeywordPrefix(stem, kw)) {
+      return { rank: 4, n: -1, phase: -1 };
+    }
+  }
+  return { rank: 3, n: -1, phase: -1 };
+}
+
+/**
+ * Tier-0 within-directory lesson order: README-class first, then numeric
+ * prefixes, then the `deep-dive → lab → exam` phases, then remaining names
+ * alphabetically, with `assignment|quiz|solution` deliberately last.
+ *
+ * @remarks
+ * The shipped `compareLessonOrder` puts README and `assignment.md` in the same
+ * rank and breaks the tie alphabetically, so `assignment.md` sorted **before**
+ * `README.md` and every module lesson ended up depending on its own homework.
+ * Homework, quizzes and solutions follow the lesson they assess, so they close
+ * the directory instead of opening it.
+ *
+ * Two callers, one implementation: the hygiene planner re-sorts each directory
+ * run with it, and the TOC tier (`./toc-chain`) re-sorts the groups the author
+ * enumerated, so a README that listed a lab before its deep dive cannot produce
+ * the reverse of the order the numbered tier states. `palee migrate
+ * --relabel-ties` uses it plus {@link tiedByName} to confirm that a stored
+ * predecessor is the note the planner would have placed *first*. The public
+ * `compareLessonOrder` contract that Work Order A shipped against is unchanged.
+ */
+export function compareLessonOrderTier0(aBasename: string, bBasename: string): number {
+  const ra = tier0LessonRank(aBasename);
+  const rb = tier0LessonRank(bBasename);
+  if (ra.rank !== rb.rank) {
+    return ra.rank - rb.rank;
+  }
+  if (ra.rank === 1 && ra.n !== rb.n) {
+    return ra.n - rb.n;
+  }
+  if (ra.rank === 2 && ra.phase !== rb.phase) {
+    return ra.phase - rb.phase;
+  }
+  return compareStrings(aBasename, bBasename);
+}
+
+/**
+ * True when two names in the same directory state the *same* order, so
+ * {@link compareLessonOrderTier0} falls through to comparing them by filename.
+ *
+ * @remarks
+ * Every rank is reported, because the fall-through happens for every rank: two
+ * rank-4 notes (`assignment.md`, `quiz.md`) are placed by their filenames exactly
+ * as `02-a.md` and `02-b.md` are. Narrowing to ranks 1 and 2 left the pairs that
+ * look the least decided — a module's own coursework, or a `README` beside a
+ * `SUMMARY` — carrying a `numbered` label and therefore gating, while the tie
+ * warning that exists to surface them stayed silent.
+ *
+ * Exported because `palee migrate --relabel-ties` re-asks exactly this question
+ * about edges written before the `tie` label existed. Restating the test inside
+ * the migration is how the two would drift and a numbering decision that really
+ * was made get demoted to advisory.
+ */
+export function tiedByName(aBasename: string, bBasename: string): boolean {
+  const ra = tier0LessonRank(aBasename);
+  const rb = tier0LessonRank(bBasename);
+  if (ra.rank !== rb.rank) {
+    return false;
+  }
+  if (ra.rank === 1 && ra.n !== rb.n) {
+    return false;
+  }
+  if (ra.rank === 2 && ra.phase !== rb.phase) {
+    return false;
+  }
+  return true;
 }
 
 /**

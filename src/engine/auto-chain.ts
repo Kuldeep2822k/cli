@@ -19,8 +19,9 @@
 
 import {
   classifyNoteForChain,
-  README_CLASS_STEMS,
-  stemOf,
+  compareLessonOrderTier0,
+  tier0LessonRank,
+  tiedByName,
   type Tier0Decision,
   type Tier0SkipReason,
 } from './tier0-hygiene';
@@ -28,11 +29,9 @@ import {
 // the names below are the hygiene planner's shared plumbing with it.
 import {
   baseNameOf,
-  compareStrings,
   dirSortKey,
   parentDirOf,
   parseNumericPrefix,
-  PHASE_KEYWORDS,
   planAutoChain,
   type ChainPlan,
 } from './lesson-order';
@@ -50,6 +49,10 @@ export {
 export type { ChainPlan, NumericPrefix } from './lesson-order';
 export { extractWikilinks, parseWikilink } from './wikilinks';
 export type { ParsedWikilink } from './wikilinks';
+// The Tier-0 within-directory ordering rules live in `./tier0-hygiene` (the
+// same module as the classification they refine); re-exported so the ones
+// `palee migrate --relabel-ties` imports from here keep resolving.
+export { compareLessonOrderTier0, tiedByName } from './tier0-hygiene';
 export { stripFencedCodeBlocks, stripUnfollowableMarkup } from './markup-masking';
 
 /** Per-rule counters for B6: notes hygiene removed from the plan *or* demoted off the backbone. */
@@ -185,119 +188,6 @@ function dirTransitionJustified(fromDir: string, toDir: string): boolean {
 function leadsToNumberedSegment(dir: string): boolean {
   return dir.split('/').some((segment) => parseNumericPrefix(segment) !== null);
 }
-
-/**
- * Tier-0 within-directory lesson order: README-class first, then numeric
- * prefixes, then the `deep-dive → lab → exam` phases, then remaining names
- * alphabetically, with `assignment|quiz|solution` deliberately last.
- *
- * @remarks
- * The shipped `compareLessonOrder` puts README and `assignment.md` in the same
- * rank and breaks the tie alphabetically, so `assignment.md` sorted **before**
- * `README.md` and every module lesson ended up depending on its own homework.
- * Homework, quizzes and solutions follow the lesson they assess, so they close
- * the directory instead of opening it.
- *
- * This comparator is local to the hygiene planner apart from one consumer:
- * `palee migrate --relabel-ties` needs it to confirm that the stored predecessor
- * is the note the planner would have placed *first*, because rank equality
- * alone does not say which end of the pair the edge should point at. The public
- * `compareLessonOrder` contract that Work Order A shipped against is unchanged.
- */
-export function compareLessonOrderTier0(aBasename: string, bBasename: string): number {
-  const ra = tier0LessonRank(aBasename);
-  const rb = tier0LessonRank(bBasename);
-  if (ra.rank !== rb.rank) {
-    return ra.rank - rb.rank;
-  }
-  if (ra.rank === 1 && ra.n !== rb.n) {
-    return ra.n - rb.n;
-  }
-  if (ra.rank === 2 && ra.phase !== rb.phase) {
-    return ra.phase - rb.phase;
-  }
-  return compareStrings(aBasename, bBasename);
-}
-
-/**
- * True when two names in the same directory state the *same* order, so
- * {@link compareLessonOrderTier0} falls through to comparing them by filename.
- *
- * @remarks
- * Every rank is reported, because the fall-through happens for every rank: two
- * rank-4 notes (`assignment.md`, `quiz.md`) are placed by their filenames exactly
- * as `02-a.md` and `02-b.md` are. Narrowing to ranks 1 and 2 left the pairs that
- * look the least decided — a module's own coursework, or a `README` beside a
- * `SUMMARY` — carrying a `numbered` label and therefore gating, while the tie
- * warning that exists to surface them stayed silent. A rank-3 pair appears here
- * *and* in {@link HygieneChainPlan.alphabeticalNotes}: that report describes the
- * directory, this one names the edge.
- *
- * Exported because `palee migrate --relabel-ties` re-asks exactly this question
- * about edges written before the `tie` label existed. Restating the test inside
- * the migration is how the two would drift and a numbering decision that really
- * was made get demoted to advisory.
- */
-export function tiedByName(aBasename: string, bBasename: string): boolean {
-  const ra = tier0LessonRank(aBasename);
-  const rb = tier0LessonRank(bBasename);
-  if (ra.rank !== rb.rank) {
-    return false;
-  }
-  if (ra.rank === 1 && ra.n !== rb.n) {
-    return false;
-  }
-  if (ra.rank === 2 && ra.phase !== rb.phase) {
-    return false;
-  }
-  return true;
-}
-
-/** Within-directory rank of a note under {@link compareLessonOrderTier0}. */
-interface Tier0LessonRank {
-  /** 0 README-class, 1 numeric, 2 phase, 3 other, 4 homework/solution last */
-  rank: 0 | 1 | 2 | 3 | 4;
-  n: number;
-  phase: number;
-}
-
-/**
- * Ranks one note inside its directory: README-class first, then numeric lesson
- * prefixes, then `deep-dive` / `lab` / `exam` in that order, then any remaining name,
- * with homework last so a lesson never depends on its own assignment.
- *
- * @param basename - The note's filename, extension included
- * @returns The rank, plus the lesson number or phase index where the name states one
- */
-function tier0LessonRank(basename: string): Tier0LessonRank {
-  const stem = stemOf(basename);
-  if (README_CLASS_STEMS.includes(stem)) {
-    return { rank: 0, n: -1, phase: -1 };
-  }
-  const prefix = parseNumericPrefix(stem);
-  if (prefix !== null) {
-    return { rank: 1, n: prefix.n, phase: -1 };
-  }
-  for (let i = 0; i < PHASE_KEYWORDS.length; i++) {
-    const kw = PHASE_KEYWORDS[i];
-    if (
-      stem === kw ||
-      stem.startsWith(kw + '-') ||
-      stem.startsWith(kw + '_') ||
-      stem.startsWith(kw + '.') ||
-      stem.startsWith(kw + ' ')
-    ) {
-      return { rank: 2, n: -1, phase: i };
-    }
-  }
-  if (ASSIGNMENT_LAST_PREFIXES.some((kw) => stem === kw || stem.startsWith(kw + '-') || stem.startsWith(kw + '_') || stem.startsWith(kw + '.') || stem.startsWith(kw + ' '))) {
-    return { rank: 4, n: -1, phase: -1 };
-  }
-  return { rank: 3, n: -1, phase: -1 };
-}
-
-/** Names that assess a lesson, so they follow it rather than precede it. */
-const ASSIGNMENT_LAST_PREFIXES = ['assignment', 'quiz', 'solution'] as const;
 
 /**
  * Plans an auto-chain over the same order {@link planAutoChain} produces, after
