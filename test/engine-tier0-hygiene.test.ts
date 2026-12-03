@@ -3,10 +3,13 @@ import assert from 'node:assert';
 import { planAutoChain, planAutoChainWithHygiene } from '../src/engine/auto-chain';
 import {
   classifyNoteForChain,
+  compareLessonOrderTier0,
   isContentDocName,
   isPhaseSubtree,
   isValidPaleeId,
   stemOf,
+  tier0LessonRank,
+  tiedByName,
   REPO_META_STEMS,
   PHASE_DIR_SEGMENTS,
   TRANSLATION_LANG_CODES,
@@ -609,5 +612,46 @@ describe('Tier-0 hygiene predicates (PAL-205-B, INV-46)', () => {
       assert.strictEqual(withBadId.predecessorOf.get('01-a/03-z.md'), '01-a/01-x.md');
       assert.strictEqual(withBadId.counts.byReason['invalid-palee-id'], 1);
     });
+  });
+});
+
+/**
+ * #548 A21: the within-directory ordering rules used to exist twice — once
+ * here (`tier0LessonRank`) and once in the TOC tier (`tocLessonRank`) — and the
+ * two copies disagreed on every basename that was not `.md`, because this one
+ * read the stem through `stemOf` (which answers `''` for non-markdown names).
+ * Both planners now call this module's ranks, so these assertions are the
+ * contract the TOC tier's `planTocChain` tests rely on as well.
+ */
+describe('Tier-0 lesson ordering is one implementation (#548 A21)', () => {
+  it('ranks README-class .md and extensionless names first', () => {
+    for (const name of ['README.md', 'README', 'SUMMARY']) {
+      assert.strictEqual(tier0LessonRank(name).rank, 0, name);
+    }
+    // Only `.md` is stripped, so README.txt is an ordinary name (other), not README-class.
+    assert.strictEqual(tier0LessonRank('README.txt').rank, 3);
+  });
+
+  it('ranks a non-.md lesson by its numeric prefix instead of collapsing it to "other"', () => {
+    const ranked = tier0LessonRank('03-lab-notes.txt');
+    assert.strictEqual(ranked.rank, 1);
+    assert.strictEqual(ranked.n, 3);
+  });
+
+  it('keeps the pedagogical phase order and puts homework last', () => {
+    assert.deepStrictEqual(
+      ['deep-dive.md', 'lab-01.txt', 'exam.md'].map((n) => tier0LessonRank(n).phase),
+      [0, 1, 2]
+    );
+    assert.strictEqual(tier0LessonRank('assignment.txt').rank, 4);
+    assert.strictEqual(tier0LessonRank('notes.md').rank, 3);
+  });
+
+  it('sorts the same way both planners read it', () => {
+    assert.ok(compareLessonOrderTier0('README', '01-intro.txt') < 0);
+    assert.ok(compareLessonOrderTier0('notes.md', 'assignment.txt') < 0);
+    // Rank equality falls through to the filenames, which is what `tiedByName` reports.
+    assert.strictEqual(tiedByName('assignment.txt', 'quiz.md'), true);
+    assert.strictEqual(tiedByName('01-a.md', '02-b.md'), false);
   });
 });

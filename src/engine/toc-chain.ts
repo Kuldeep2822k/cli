@@ -25,7 +25,7 @@
  * than trusted to tests alone.
  */
 
-import { classifyNoteForChain } from './tier0-hygiene';
+import { classifyNoteForChain, tier0LessonRank } from './tier0-hygiene';
 import {
   directoriesOrderedAlphabetically,
   parseNumericPrefix,
@@ -132,57 +132,6 @@ export function assertAcyclicPlan(predecessorOf: Map<string, string | null>, sta
   }
 }
 
-/** C1 phase ranks restricted to what a TOC run needs; ties keep document order. */
-const TOC_PHASE_PREFIXES = ['deep-dive', 'lab', 'exam'];
-const TOC_ASSIGNMENT_PREFIXES = ['assignment', 'quiz', 'solution'];
-
-type TocLessonRank = { rank: 0 | 1 | 2 | 3 | 4; n: number; phase: number };
-
-/** Word-boundary keyword match, mirroring `tier0-hygiene`'s content-doc rule. */
-function hasKeywordPrefix(stem: string, kw: string): boolean {
-  return (
-    stem === kw ||
-    stem.startsWith(kw + '-') ||
-    stem.startsWith(kw + '_') ||
-    stem.startsWith(kw + '.') ||
-    stem.startsWith(kw + ' ')
-  );
-}
-
-/**
- * Ranks one TOC-run basename for the same-directory phase resort (C1),
- * mirroring the hygiene planner's `compareLessonOrderTier0` from the PAL-205-B
- * rework exactly: README-class 0 → numeric 1 (by number) → deep-dive/lab/exam
- * 2 (in that pedagogical order) → any other doc 3 (keeps document order) →
- * assignment/quiz/solution 4, LAST so homework never gates the docs that follow
- * it — in the TOC run as well as the numbered backbone.
- *
- * @remarks
- * The phase index is the part that has to survive the mirroring: rank 2 alone
- * made `deep-dive`, `lab` and `exam` tie and fall back to document order, so a
- * README that listed a lab before its deep dive produced a chain where the
- * deep dive depended on the lab — the reverse of the order the numbered tier
- * states for the same three names.
- */
-function tocLessonRank(basename: string): TocLessonRank {
-  const lower = basename.toLowerCase();
-  const stem = lower.endsWith('.md') ? lower.slice(0, -3) : lower;
-  if (stem === 'readme' || stem === 'summary') return { rank: 0, n: -1, phase: -1 };
-  const prefix = parseNumericPrefix(stem);
-  if (prefix !== null) return { rank: 1, n: prefix.n, phase: -1 };
-  for (let i = 0; i < TOC_PHASE_PREFIXES.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
-    const keyword = TOC_PHASE_PREFIXES[i];
-    if (keyword === undefined) continue;
-    if (hasKeywordPrefix(stem, keyword)) return { rank: 2, n: -1, phase: i };
-  }
-  if (TOC_ASSIGNMENT_PREFIXES.some((kw) => hasKeywordPrefix(stem, kw))) {
-    return { rank: 4, n: -1, phase: -1 };
-  }
-  return { rank: 3, n: -1, phase: -1 };
-}
-
 /**
  * Plans the TOC chain over resolved, in-scope note paths in document order.
  *
@@ -233,8 +182,8 @@ export function planTocChain(documentOrderPaths: string[]): TocChainPlan {
     const da = dirFirstSeen.get(parentOf(a))!;
     const db = dirFirstSeen.get(parentOf(b))!;
     if (da !== db) return da - db;
-    const ra = tocLessonRank(baseOf(a));
-    const rb = tocLessonRank(baseOf(b));
+    const ra = tier0LessonRank(baseOf(a));
+    const rb = tier0LessonRank(baseOf(b));
     if (ra.rank !== rb.rank) return ra.rank - rb.rank;
     if (ra.rank === 1 && ra.n !== rb.n) return ra.n - rb.n;
     if (ra.rank === 2 && ra.phase !== rb.phase) return ra.phase - rb.phase;
@@ -358,8 +307,8 @@ export function isInNumberedTree(relPath: string): boolean {
  * to be off the backbone is a phase subtree or a translation demotion — the
  * author's README is not lesson order inside `solution/` or `translations/`.
  */
-function tocChainable(relPath: string, paleeId?: unknown): boolean {
-  const decision = classifyNoteForChain(relPath, paleeId);
+function tocChainable(relPath: string): boolean {
+  const decision = classifyNoteForChain(relPath);
   if (decision.cls === 'excluded') return false;
   return decision.reason !== 'phase-subtree' && decision.reason !== 'translation';
 }
