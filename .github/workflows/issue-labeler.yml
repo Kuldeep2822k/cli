@@ -223,13 +223,26 @@ jobs:
             } else {
               // Trigger a re-sync of project fields, since label changes made with the
               // default GITHUB_TOKEN don't fire labeled/unlabeled events that would
-              // trigger sync-project-fields.yml automatically.
-              await github.rest.actions.createWorkflowDispatch({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                workflow_id: 'sync-project-fields.yml',
-                ref: 'main',
-                inputs: { 'issue-number': String(issue.number) },
-              });
-              console.log('Triggered sync-project-fields for #' + issue.number);
+              // trigger sync-project-fields.yml automatically. The sync is a convenience
+              // side effect - the labels are already applied - so a dispatch failure must
+              // never fail this run.
+              try {
+                await github.rest.actions.createWorkflowDispatch({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  workflow_id: 'sync-project-fields.yml',
+                  ref: 'main',
+                  inputs: { 'issue-number': String(issue.number) },
+                });
+                console.log('Triggered sync-project-fields for #' + issue.number);
+              } catch (e) {
+                // 422 is GitHub's answer when the target workflow is disabled
+                // ("Cannot trigger a 'workflow_dispatch' on a disabled workflow").
+                // Log it and carry on; re-throw anything else.
+                if (e.status === 422) {
+                  console.log('Skip sync-project-fields dispatch:', e.message);
+                } else {
+                  throw e;
+                }
+              }
             }
