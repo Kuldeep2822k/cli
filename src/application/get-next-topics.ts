@@ -14,9 +14,18 @@
 import { TopicMetadata } from '../storage';
 import { areDependenciesSatisfied, getTopicDependencies, quarantineCyclicTopics } from '../engine/dependency';
 import { MASTERY_THRESHOLD } from '../engine/mastery';
-import { Difficulty, TopicNode } from '../types';
+import { TopicNode } from '../types';
 import { compareDue, normalizeDueDate, partitionDue } from './due-topics';
 
+/**
+ * One actionable topic for `palee next` / `dashboard`.
+ *
+ * @remarks
+ * Deliberately carries no `difficulty`: it was declared and populated here but
+ * read by nobody (#548 A18/A41) — the commands that print a difficulty read it
+ * from the loader's own topic record — so the field was removed rather than
+ * kept as a second copy that could drift.
+ */
 export interface NextTopic {
   id: string;
   title: string;
@@ -24,7 +33,6 @@ export interface NextTopic {
   dueAt: Date | null;
   mastery: number;
   repetition: number;
-  difficulty?: Difficulty;
   /**
    * Frontmatter `status` (`not_started` / `learning` / `archived` / …).
    *
@@ -182,7 +190,6 @@ export function getNextTopics(topics: readonly TopicMetadata[], now: Date): Next
     dueAt: normalizeDueDate(t.due_at),
     mastery: t.topic_mastery,
     repetition: t.repetition ?? 0,
-    ...(t.difficulty !== undefined ? { difficulty: t.difficulty } : {}),
     ...(typeof t.status === 'string' ? { status: t.status } : {}),
   }));
 

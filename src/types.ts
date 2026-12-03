@@ -448,7 +448,16 @@ export interface FrontmatterResult {
   body: string;
   /** Raw YAML string content between `---` delimiters, or null */
   raw: string | null;
-  /** Parsed YAML Concrete Syntax Tree document object (if available) */
+  /**
+   * Parsed YAML Concrete Syntax Tree document object.
+   *
+   * @deprecated Produced by `parseFrontmatter` but read by no caller in this
+   * repository, and not part of the parser's contract — the parsed
+   * `frontmatter` mapping is. It stays for now only because removing a field
+   * from a re-exported interface is a breaking change for library consumers,
+   * so the removal is scheduled rather than slipped into a cleanup (#548 A36):
+   * do not start reading it, and expect it to disappear in the next major.
+   */
   doc?: unknown;
   /** Error message if parsing failed */
   error?: string;

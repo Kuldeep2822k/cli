@@ -267,7 +267,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
     // separately (BUG-002), mirroring `palee progress`.
     console.log('Progress Summary:');
     console.log(`  Total Topics: ${activeTopics.length}${archivedCount > 0 ? ` (${archivedCount} archived)` : ''}`);
-    console.log(`  Mastered (≥70%): ${masteredCount}`);
+    console.log(`  Mastered (≥${Math.round(MASTERY_THRESHOLD * 100)}%): ${masteredCount}`);
     console.log(`  Learning: ${learningCount}`);
     console.log(`  New: ${newCount}`);
 
