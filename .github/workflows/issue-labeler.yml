@@ -152,7 +152,6 @@ jobs:
             }
 
             // --- Priority heuristics (mutually exclusive: P0 -> critical, P1 -> high, P2 -> medium, P3 -> low) ---
-            // Aligned with sync-project-fields.yml priorityFrom mapping.
             const priorityLabels = ['priority: critical', 'priority: high', 'priority: medium', 'priority: low', 'P1', 'P2', 'P3'];
             const hasExistingPriority = priorityLabels.some(p => existingLabels.has(p));
             if (!hasExistingPriority) {

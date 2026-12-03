@@ -195,7 +195,6 @@ To safeguard against supply-chain poisoning and mutable tag hijacking (where a c
 | `.github/workflows/sync-labels.yml` | `crazy-max/ghaction-github-labeler` | `548a7c3603594ec17c819e1239f281a3b801ab4d` | `# v6.0.0` | Sync labels from YAML |
 | `.github/workflows/pr-sanitizer.yml` | `amannn/action-semantic-pull-request` | `48f256284bd46cdaab1048c3721360e808335d50` | `# v6.1.1` | Conventional-Commits PR title enforcement |
 | `.github/workflows/skylos.yml` | `duriantaco/skylos` | `abb2eab0172fc8ac7f7013e03e6e54d68f30d008` | `# v4.47.2` | Dead-code static analysis |
-| `.github/workflows/sync-project-fields.yml` | `actions/github-script` | `3a2844b7e9c422d3c10d287c895573f7108da1b3` | `# v9.0.0` | Issue label → roadmap field sync |
 
 #### Renovate Automated Maintenance
 
