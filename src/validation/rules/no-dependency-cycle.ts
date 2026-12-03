@@ -43,9 +43,7 @@ export const noDependencyCycleRule: ValidationRule = {
 
     const { cycles, truncated } = detectCyclesBounded(topics);
     const findings: ValidationIssue[] = cycles.map((cycle) => {
-      // A reported cycle always leads with a node ID; the spread keeps the
-      // type honest rather than asserting it, and an absent ID simply omits
-      // the field (`ValidationIssue.topicId` is optional).
+      // A reported cycle always leads with a node ID
       const lead = cycle[0];
       return {
         ruleId: 'no-dependency-cycle',
@@ -57,8 +55,7 @@ export const noDependencyCycleRule: ValidationRule = {
     });
 
     if (truncated) {
-      // A reported cycle always leads with a node ID; the fallback chain
-      // keeps the type honest rather than asserting it.
+      // A reported cycle always leads with a node ID
       const leadTopic = cycles[0]?.[0] ?? context.topics[0]?.palee_id ?? '';
       findings.push({
         ruleId: 'no-dependency-cycle',

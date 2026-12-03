@@ -251,8 +251,7 @@ function readSessionIndex(
   const refs: string[] = [];
   const seen = new Set<string>();
   for (const match of body.matchAll(INDEX_REF_PATTERN)) {
-    // Group 1 requires at least one character, so a match always fills it;
-    // the guard keeps the type honest rather than asserting it.
+    // Group 1 requires at least one character, so a match always fills it
     const rawRef = match[1];
     if (rawRef === undefined) continue;
     const ref = rawRef.trim();

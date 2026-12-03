@@ -294,8 +294,7 @@ function buildBracketBalance(text: string, openCh: string, closeCh: string, coun
   let lowest = noCloser;
   counter.steps += length; // backward pass: every character examined once
   for (let j = length - 1; j >= 0; j--) {
-    // Every index below `length` was filled by the forward scan; the guard
-    // keeps the type honest rather than asserting it.
+    // Every index below `length` was filled by the forward scan
     const bal = after[j];
     if (bal !== undefined && bal < lowest) lowest = bal;
     minFrom[j] = lowest;
@@ -577,15 +576,13 @@ function readDestination(text: string, start: number, counter: TocScanStats): Ra
   };
   for (let i = start; i < text.length; i++) {
     counter.steps++;
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const ch = text[i];
     if (ch === undefined) {
       continue;
     }
     if (ch === '\\' && i + 1 < text.length) {
-      // The `i + 1 < text.length` guard above means this exists; the check
-      // keeps the type honest rather than asserting it.
+      // The `i + 1 < text.length` guard above means this exists
       const next = text[i + 1];
       if (next !== undefined && isAsciiPunctuation(next)) {
         // An escape sequence: the backslash is syntax, the character is data.

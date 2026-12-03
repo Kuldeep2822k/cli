@@ -249,8 +249,7 @@ export function extractDeclaredPrerequisites(text: string): DeclaredPrereqRef[] 
     if (!inSection) continue;
     if (TASK_ITEM.test(line)) continue;
     const item = LIST_ITEM.exec(line);
-    // A match always fills the one capture group; the guard keeps the type
-    // honest rather than asserting it.
+    // A match always fills the one capture group.
     const captured = item?.[1];
     if (captured === undefined && item !== null) continue;
     const content = (captured ?? line).trim();
@@ -304,8 +303,7 @@ export function resolveDeclaredPrerequisites<T>(
       skipped.push({ name: ref.name, reason: 'ambiguous' });
       continue;
     }
-    // `matches.length === 1` was checked above, so the sole candidate exists; the
-    // guard keeps that invariant visible to the type checker instead of asserting it.
+    // `matches.length === 1` was checked above, so the sole candidate exists.
     const sole = matches[0];
     if (sole === undefined) continue;
     if (taken.has(sole)) continue;

@@ -107,8 +107,7 @@ export function parseWikilinkSections(rawContent: string): WikilinkRoadmapSectio
     // bullets keep extending the enclosing `##` section.
     const heading = /^\s*##(?!#)\s+(.+?)\s*$/.exec(line);
     if (heading) {
-      // Group 1 requires at least one character, so a match always fills it;
-      // the guard keeps the type honest rather than asserting it.
+      // Group 1 requires at least one character, so a match always fills it
       const name = heading[1];
       if (name === undefined) continue;
       current = { track: name.trim(), links: [] };
@@ -126,8 +125,7 @@ export function parseWikilinkSections(rawContent: string): WikilinkRoadmapSectio
         current = { track: '', links: [] };
         sections.push(current);
       }
-      // Group 1 requires at least one character, so a match always fills it;
-      // the guard keeps the type honest rather than asserting it.
+      // Group 1 requires at least one character, so a match always fills it
       const item = bullet[1];
       if (item === undefined) continue;
       current.links.push(...extractWikilinks(item));
@@ -195,8 +193,7 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
   let match: RegExpExecArray | null;
   let codeBlockError: string | undefined;
   while ((match = codeBlockRegex.exec(rawContent)) !== null) {
-    // Group 1 always matches, possibly empty; the guard keeps the type honest
-    // rather than asserting it.
+    // Group 1 always matches, possibly empty
     const codeBlockContent = match[1];
     if (codeBlockContent === undefined) continue;
     try {

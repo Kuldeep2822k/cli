@@ -242,8 +242,7 @@ function localeSuffixKind(stem: string): 'generic' | 'other' | null {
   if (!match) {
     return null;
   }
-  // Groups 1 and 2 are mandatory in the pattern above, so they are always
-  // present on a match; the fallbacks keep the type honest.
+  // Groups 1 and 2 are mandatory in the pattern above, so they are always present on a match
   const base = (match[1] ?? '').toLowerCase();
   const primary = (match[2] ?? '').toLowerCase();
   if (inList(LOCALE_CODE_COLLISIONS, primary)) {
@@ -469,7 +468,7 @@ export const INVALID_PALEE_ID_UNDO_REPAIR =
 export function isPhaseSubtree(relPath: string): boolean {
   const segments = relPath.split('/');
   for (let i = 0; i < segments.length - 1; i++) {
-    // `i` is in bounds by the loop condition; the fallback keeps the type honest.
+    // `i` is in bounds by the loop condition
     if (inList(PHASE_DIR_SEGMENTS, (segments[i] ?? '').toLowerCase())) {
       return true;
     }
@@ -583,7 +582,7 @@ function parseStemNumber(stem: string): number | null {
   if (!match) {
     return null;
   }
-  // Group 1 is mandatory in the pattern above; the fallback keeps the type honest.
+  // Group 1 is mandatory in the pattern above
   const n = parseInt(match[1] ?? '', 10);
   return Number.isSafeInteger(n) ? n : null;
 }

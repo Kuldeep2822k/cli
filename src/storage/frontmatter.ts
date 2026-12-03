@@ -37,8 +37,7 @@ function parseFrontmatter(content: string): FrontmatterResult {
   // Case 1: Empty frontmatter fences with no intermediate content (---\n---)
   const emptyMatch = stripped.match(/^---\r?\n---(?:\r?\n)?([\s\S]*)$/);
   if (emptyMatch) {
-    // Group 1 (`[\s\S]*`) always matches, possibly empty; the fallback keeps
-    // the type honest rather than asserting it.
+    // Group 1 (`[\s\S]*`) always matches, possibly empty
     return { frontmatter: null, body: emptyMatch[1] ?? '', raw: '' };
   }
 
@@ -51,9 +50,8 @@ function parseFrontmatter(content: string): FrontmatterResult {
 
   const raw = fmMatch[1];
   const body = fmMatch[2];
-  // Both groups (`[\s\S]*?` and `[\s\S]*`) always match, possibly empty; the
-  // guard keeps the type honest rather than asserting it, and falls back to
-  // the no-frontmatter shape this function already uses.
+  // Both groups (`[\s\S]*?` and `[\s\S]*`) always match, possibly empty; a
+  // miss falls back to the no-frontmatter shape this function already uses.
   if (raw === undefined || body === undefined) {
     return { frontmatter: null, body: stripped, raw: null };
   }

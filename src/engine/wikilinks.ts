@@ -38,8 +38,7 @@ export function parseWikilink(text: string): ParsedWikilink | null {
   if (!match) {
     return null;
   }
-  // Group 1 requires at least one character, so a match always fills it; the
-  // guard keeps the type honest rather than asserting it.
+  // Group 1 requires at least one character, so a match always fills it
   const rawTarget = match[1];
   if (rawTarget === undefined) {
     return null;

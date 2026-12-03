@@ -71,8 +71,7 @@ export function assertBackwardEdges(orderedPaths: string[], predecessorOf: Map<s
   const index = new Map<string, number>();
   orderedPaths.forEach((p, i) => index.set(p, i));
   for (let i = 0; i < orderedPaths.length; i++) {
-    // `i` is in bounds, so this exists; the guard keeps the type honest
-    // rather than asserting it.
+    // `i` is in bounds, so this exists
     const path = orderedPaths[i];
     if (path === undefined) continue;
     const pred = predecessorOf.get(path) ?? null;
@@ -287,14 +286,12 @@ export function isInNumberedTree(relPath: string): boolean {
   const normalized = relPath.replace(/\\/g, '/');
   const segments = normalized.split('/');
   for (let i = 0; i < segments.length - 1; i++) {
-    // `i` is below `segments.length - 1`, so this exists; the guard keeps the
-    // type honest rather than asserting it.
+    // `i` is below `segments.length - 1`, so this exists
     const segment = segments[i];
     if (segment === undefined) continue;
     if (parseNumericPrefix(segment) !== null) return true;
   }
-  // `split` never yields an empty array, so the last segment exists; the guard
-  // keeps the type honest rather than asserting it.
+  // `split` never yields an empty array, so the last segment exists
   const last = segments[segments.length - 1];
   if (last === undefined) return false;
   return parseNumericPrefix(last) !== null;

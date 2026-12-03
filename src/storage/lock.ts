@@ -525,10 +525,8 @@ function createLock(lockDir: string, targetPath: string): LockData {
 
       const freshLocks = parsedLocks.filter(l => !isLockStale(l));
       if (freshLocks.length > 0) {
-        // A fresh lock always conflicts; the throw is unconditional so a
-        // narrowing miss can never fall through to acquiring the lock.
-        // `length > 0` guarantees `first` exists; optional chaining keeps
-        // the type honest without a non-null assertion.
+        // A fresh lock always conflicts; the throw is unconditional so a narrowing miss can
+        // never fall through to acquiring the lock. `length > 0` guarantees `first` exists
         const first = freshLocks[0];
         const active = first?.data;
         throw lockConflict(`${targetPath} is locked by PID ${active?.pid || 'unknown'}`);

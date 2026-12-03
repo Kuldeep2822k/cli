@@ -156,8 +156,7 @@ function dirTransitionJustified(fromDir: string, toDir: string): boolean {
   const b = dirSortKey(toDir);
   const len = Math.min(a.length, b.length);
   for (let i = 0; i < len; i++) {
-    // `i` is below both key lengths by construction; the guards keep the type
-    // honest rather than asserting it.
+    // `i` is below both key lengths by construction
     const keyA = a[i];
     const keyB = b[i];
     if (keyA === undefined || keyB === undefined) {
@@ -278,8 +277,7 @@ export function planAutoChainWithHygiene(
   const rootAt = runs.findIndex((r) => r.dir === '.');
   if (rootAt > 0) {
     const [rootRun] = runs.splice(rootAt, 1);
-    // `rootAt > 0` means the splice removed exactly one run; the guard keeps
-    // the type honest rather than asserting it.
+    // `rootAt > 0` means the splice removed exactly one run
     if (rootRun !== undefined) {
       runs.unshift(rootRun);
     }
