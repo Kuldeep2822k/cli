@@ -19,7 +19,12 @@ import { FrontmatterResult, NodeError } from '../types';
  * If frontmatter is absent or malformed, gracefully returns body text with error diagnostics.
  *
  * @param content - Full text content of the Markdown file
- * @returns {@link FrontmatterResult} object with parsed frontmatter JSON dictionary, raw YAML string, CST doc, and body
+ * @returns {@link FrontmatterResult} object with parsed frontmatter JSON dictionary, raw YAML string, and body
+ *
+ * @remarks
+ * `FrontmatterResult.doc` is still produced below for compatibility, but it is
+ * deprecated and unread (#548 A36): the parsed `frontmatter` mapping is this
+ * function's contract. Treat `doc` as absent in new code.
  *
  * @example
  * ```typescript
@@ -85,6 +90,9 @@ function parseFrontmatter(content: string): FrontmatterResult {
       return { frontmatter: null, body, raw, error: 'Frontmatter must be a YAML mapping, not a sequence' };
     }
     const frontmatter = parsed as Record<string, unknown>;
+    // `doc` is @deprecated and unread (#548 A36): kept because dropping a field
+    // from a re-exported interface is a breaking change, not because a caller
+    // wants it. Do not add one.
     return { frontmatter, body, raw, doc };
   } catch (e: unknown) {
     const err = e as NodeError;

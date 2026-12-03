@@ -281,7 +281,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       console.log('=== Learning Progress ===\n');
       console.log(`Active Topics: ${activeCount}${archivedTopics.length > 0 ? ` (${archivedTopics.length} archived)` : ''}`);
-      console.log(`  Mastered (≥70%): ${mastered} (${(activeCount > 0 ? (mastered / activeCount) * 100 : 0).toFixed(1)}%)`);
+      console.log(`  Mastered (≥${Math.round(MASTERY_THRESHOLD * 100)}%): ${mastered} (${(activeCount > 0 ? (mastered / activeCount) * 100 : 0).toFixed(1)}%)`);
       console.log(`  Learning: ${learning} (${(activeCount > 0 ? (learning / activeCount) * 100 : 0).toFixed(1)}%)`);
       console.log(`  New: ${newTopics} (${(activeCount > 0 ? (newTopics / activeCount) * 100 : 0).toFixed(1)}%)`);
       console.log();

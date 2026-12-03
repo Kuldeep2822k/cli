@@ -296,3 +296,30 @@ describe('Fingerprinting', () => {
     assert.notStrictEqual(fp1, fp2);
   });
 });
+
+/**
+ * #548 A36: `FrontmatterResult.doc` is deprecated — produced, read by nobody,
+ * and kept only because removing a field from an interface re-exported from
+ * `src/index.ts` is a breaking change for library consumers. This pins the
+ * decision: the field stays until the next major, and a drive-by deletion in a
+ * cleanup PR has to redden a test and be argued for.
+ */
+describe('deprecated `doc` field (#548 A36)', () => {
+  test('is still produced for a parseable mapping', () => {
+    const parsed = parseFrontmatter(`---
+palee_id: T-a
+---
+# Body
+`);
+    assert.strictEqual(parsed.frontmatter?.palee_id, 'T-a');
+    assert.ok(parsed.doc !== undefined, 'the deprecated field is still populated');
+  });
+
+  test('is absent on the no-frontmatter and error paths, as before', () => {
+    assert.strictEqual(parseFrontmatter('# No frontmatter\n').doc, undefined);
+    assert.strictEqual(parseFrontmatter(`---
+palee_id: [unclosed
+---
+`).doc, undefined);
+  });
+});

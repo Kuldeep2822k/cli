@@ -176,7 +176,7 @@ async function dashboardCommand(options: DashboardOptions = {}): Promise<void> {
     console.log();
 
     console.log(`Total Topics:      ${total}${archivedCount > 0 ? ` (${archivedCount} archived)` : ''}`);
-    console.log(`Mastered (≥70%):   ${mastered} (${masteredPct}%)`);
+    console.log(`Mastered (≥${Math.round(MASTERY_THRESHOLD * 100)}%):   ${mastered} (${masteredPct}%)`);
     console.log(`Learning:          ${learning} (${learningPct}%)`);
     console.log(`New:               ${newTopics} (${newPct}%)`);
     console.log(`Due for Review:    ${due}`);
