@@ -1,4 +1,7 @@
 name: Pull Request Labeler
+# Re-registered on 2026-12-03: every run after the 2026-12-02 Actions incident failed
+# with startup_failure before a single job was created. Any content change forces
+# GitHub to recompile the workflow definition.
 
 on:
   pull_request_target:
