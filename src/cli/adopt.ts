@@ -12,8 +12,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import readline from 'readline';
 import { loadConfig } from './config';
+import { promptConfirmation } from './prompt';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import {
@@ -56,47 +56,6 @@ import { sanitizeForDisplay, sanitizePathForDisplay } from './display-safety';
 // the default handler and this helper, both imported by tests and callers —
 // is unchanged.
 export { formatDiagnosticPath } from './adopt-plan';
-
-/**
- * Prompts user for interactive confirmation via CLI stdin.
- *
- * @param message - Confirmation prompt question displayed to user
- * @returns Promise resolving to `true` if user answered 'y' or 'yes', otherwise `false`
- *
- * @remarks
- * Creates a standard readline interface on `process.stdin` and `process.stdout`.
- * EOF — Ctrl+D on a TTY whose input ends — closes that interface without invoking
- * the question callback, so the close handler settles the promise as a "No" — an
- * aborted run declines instead of hanging, and `rl.close()` inside the callback
- * cannot report a second answer.
- *
- * @example
- * ```typescript
- * const confirmed = await promptConfirmation('Proceed with adoption? (y/N): ');
- * ```
- */
-async function promptConfirmation(message: string): Promise<boolean> {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
-
-  return new Promise((resolve) => {
-    let answered = false;
-    rl.once('close', () => {
-      if (answered) return;
-      answered = true;
-      process.stdout.write('\n');
-      resolve(false);
-    });
-    rl.question(message, (answer) => {
-      answered = true;
-      rl.close();
-      const normalized = answer.trim().toLowerCase();
-      resolve(normalized === 'y' || normalized === 'yes');
-    });
-  });
-}
 
 /**
  * CLI command handler for adopting existing Markdown notes as PALEE topics.
