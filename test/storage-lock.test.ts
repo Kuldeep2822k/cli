@@ -6,6 +6,7 @@ import os from 'os';
 import { Lock, HEARTBEAT_INTERVAL, STALE_TIMEOUT, foldLockKey, isTransientHandleCode } from '../src/storage/lock';
 import { foldIdentity } from '../src/storage/vault-walker';
 import { isConflictError } from '../src/storage/atomic-write';
+import { WINDOWS_RETRY_ATTEMPTS } from '../src/storage/retry-policy';
 import { exitCodeFor, ExitCode } from '../src/cli/exit-codes';
 import { NodeError } from '../src/types';
 
@@ -120,26 +121,31 @@ function singleSessionFile(lockDir: string): string {
 }
 
 /**
- * Mirrors of the bounds declared in `src/storage/lock.ts`, named apart from them on
+ * Bounds the acquisition loops in `src/storage/lock.ts`, named apart from them on
  * purpose.
  *
  * @remarks
- * All are module-private there and stay that way (the #131 census keeps the storage
- * barrel small), so a test can only mirror them numerically. A local that shares a
- * production constant's name hides the difference when the value moves; these do not,
- * and a changed budget in `src/` stops matching what the acquisition actually does,
- * which reddens the tests below rather than quietly re-deriving their expectations
- * from the implementation (ADR-0026).
+ * One of the three is now imported rather than mirrored: #548 A10 hoisted the
+ * Windows retry budget into `src/storage/retry-policy.ts` because
+ * `atomic-write.ts` parks out the same handle-holder, so there is no longer a
+ * second copy to drift from. It is still module-private to the storage barrel
+ * (the #131 census keeps that surface small), and this test imports the module
+ * directly the way the other storage tests do.
  *
- * The two budgets are separate mirrors even though `src/` declares the same number
- * for both, because they bound different loops: {@link WINDOWS_RETRY_BUDGET} bounds
- * the transient-handle retries an `EPERM`/`EBUSY` from `rmdirSync` spends (INV-09),
+ * The remaining two are module-private in `lock.ts` and stay mirrored
+ * numerically: a local that shared a production constant's name would hide the
+ * difference when the value moves, while these redden the tests below instead of
+ * quietly re-deriving their expectations from the implementation (ADR-0026).
+ *
+ * The two budgets are named separately even though the same number bounds both,
+ * because they bound different loops: {@link WINDOWS_RETRY_BUDGET} bounds the
+ * transient-handle retries an `EPERM`/`EBUSY` from `rmdirSync` spends (INV-09),
  * {@link RESIDUE_RETRY_BUDGET} bounds the `ENOTEMPTY` residue retries. A Windows
- * assertion that read the residue mirror would move when the residue budget moved,
- * and send the reader to the wrong constant.
+ * assertion that read the residue mirror would move when the residue budget
+ * moved, and send the reader to the wrong constant.
  */
 const RESIDUE_RETRY_BUDGET = 5; // ENOTEMPTY_RETRY_ATTEMPTS
-const WINDOWS_RETRY_BUDGET = 5; // WINDOWS_RETRY_ATTEMPTS
+const WINDOWS_RETRY_BUDGET = WINDOWS_RETRY_ATTEMPTS;
 const ACQUISITION_ITERATION_CAP = 20; // MAX_ACQUISITION_ITERATIONS
 
 /**

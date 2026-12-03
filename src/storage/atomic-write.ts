@@ -25,12 +25,7 @@ import { computeFingerprint } from './frontmatter';
 import { Lock } from './lock';
 import { assertContainedInVault } from './containment';
 import { NodeError } from '../types';
-
-const WINDOWS_RETRY_ATTEMPTS = 5;
-const WINDOWS_RETRY_INITIAL_DELAY = 50; // ms
-const WINDOWS_RETRY_MULTIPLIER = 2;
-const WINDOWS_RETRY_JITTER = 0.25; // ±25%
-const WINDOWS_RETRY_MAX_DELAY = 300; // ms
+import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
 /**
  * Minimum age before a stale temporary file of the *current* target is reclaimed.
@@ -142,25 +137,20 @@ function reapStaleTempsForTarget(resolvedTarget: string, selfTempPath: string): 
   }
 }
 /**
- * Asynchronously pauses execution for a randomized duration to implement retry backoff.
+ * Asynchronously pauses execution before the next write attempt.
  *
- * @param baseDelay - Base delay duration in milliseconds
- * @param jitter - Fraction (e.g. 0.25 for ±25%) of random jitter to apply
- * @returns Promise that resolves after the computed backoff delay
- *
- * @remarks
- * Caps the total sleep duration at `WINDOWS_RETRY_MAX_DELAY` (300 ms).
+ * @param ms - Milliseconds to wait; callers pass {@link windowsRetryDelay}'s
+ * already-jittered, already-capped value
+ * @returns Promise that resolves after the pause
  *
  * @example
  * ```typescript
- * await sleep(50, 0.25);
+ * await sleep(windowsRetryDelay(attempt));
  * ```
  */
-function sleep(baseDelay: number, jitter: number = 0): Promise<void> {
-  const jitterAmount = baseDelay * jitter;
-  const delay = baseDelay + (Math.random() * 2 - 1) * jitterAmount;
+function sleep(ms: number): Promise<void> {
   return new Promise(resolve => {
-    setTimeout(resolve, Math.min(delay, WINDOWS_RETRY_MAX_DELAY));
+    setTimeout(resolve, ms);
   });
 }
 
@@ -263,6 +253,53 @@ function entryExists(target: string): boolean {
   } catch (e: unknown) {
     if ((e as NodeError).code === 'ENOENT') return false;
     throw e;
+  }
+}
+
+/**
+ * Re-tests the caller's read of `target`: the destination must still exist and
+ * still carry `expectedFingerprint`.
+ *
+ * @param target - Resolved destination, already certified inside the vault
+ * @param expectedFingerprint - Fingerprint the caller read (or was handed) before the lock
+ * @param wording - How the conflict names each failure: `absent` when the
+ * destination is gone, `modified` when its content changed
+ *
+ * @remarks
+ * The pre-write check and the post-write re-check (#479) ask the same question
+ * about the same file at two moments, so they share this one probe → read →
+ * compare path and differ only in the sentence. `ENOENT` from either step is a
+ * conflict rather than a propagated `fs` error: the destination held the
+ * caller's bytes when it was read, so its disappearance is a lost update, not a
+ * missing-file bug in the caller.
+ *
+ * The probe and the read are both kept because they answer different questions.
+ * {@link entryExists} asks about the entry itself — `lstatSync`, so a dangling
+ * symlink planted between the caller's read and this check still counts as
+ * present rather than as absence — and the read is what produces the bytes to
+ * hash. A destination deleted between the two is caught by the read's own
+ * `ENOENT`.
+ */
+function assertUnchangedOnDisk(
+  target: string,
+  expectedFingerprint: string,
+  wording: { absent: string; modified: string }
+): void {
+  if (!entryExists(target)) {
+    throw occConflict(`${target} ${wording.absent}`);
+  }
+  let content: string;
+  try {
+    content = fs.readFileSync(target, 'utf8');
+  } catch (e: unknown) {
+    const readErr = e as NodeError;
+    if (readErr.code === 'ENOENT') {
+      throw occConflict(`${target} ${wording.absent}`);
+    }
+    throw readErr;
+  }
+  if (computeFingerprint(content) !== expectedFingerprint) {
+    throw occConflict(`${target} ${wording.modified}`);
   }
 }
 
@@ -415,31 +452,10 @@ async function atomicWrite(
     } else if (options.expectExists === true && expectedFingerprint === null) {
       throw occConflict(`${resolvedTarget} exists and this overwrite carries no expectedFingerprint`);
     } else if (expectedFingerprint !== null) {
-      if (!entryExists(resolvedTarget)) {
-        const conflictErr = new Error(`OCC conflict: ${resolvedTarget} does not exist (was deleted or missing)`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
-
-      let currentContent: string;
-      try {
-        currentContent = fs.readFileSync(resolvedTarget, 'utf8');
-      } catch (e: unknown) {
-        const readErr = e as NodeError;
-        if (readErr.code === 'ENOENT') {
-          const conflictErr = new Error(`OCC conflict: ${resolvedTarget} does not exist`) as NodeError;
-          conflictErr.code = 'ECONFLICT';
-          throw conflictErr;
-        }
-        throw readErr;
-      }
-
-      const currentFingerprint = computeFingerprint(currentContent);
-      if (currentFingerprint !== expectedFingerprint) {
-        const conflictErr = new Error(`OCC conflict: ${resolvedTarget} was modified by another process`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
+      assertUnchangedOnDisk(resolvedTarget, expectedFingerprint, {
+        absent: 'does not exist (was deleted or missing)',
+        modified: 'was modified by another process',
+      });
     }
 
     const tempPath = `${resolvedTarget}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
@@ -473,11 +489,7 @@ async function atomicWrite(
         // destination that moved is a retryable conflict: the next call re-resolves,
         // locks the path it now resolves to, and re-reads that file's fingerprint.
         if (assertContainedInVault(vaultPath, resolvedTarget) !== resolvedTarget) {
-          const movedErr = new Error(
-            `OCC conflict: ${resolvedTarget} resolves elsewhere after the lock was taken`
-          ) as NodeError;
-          movedErr.code = 'ECONFLICT';
-          throw movedErr;
+          throw occConflict(`${resolvedTarget} resolves elsewhere after the lock was taken`);
         }
 
         // #479: re-check that the lock is still ours between the OCC read and
@@ -488,9 +500,7 @@ async function atomicWrite(
         // different content, so the fingerprint match is meaningless). Abort
         // with ECONFLICT so the caller retries on fresh state.
         if (lock.lockLost) {
-          const lostErr = new Error(`OCC conflict: ${resolvedTarget} lock was taken over mid-write`) as NodeError;
-          lostErr.code = 'ECONFLICT';
-          throw lostErr;
+          throw occConflict(`${resolvedTarget} lock was taken over mid-write`);
         }
         let fd: number | null = null;
         // Permission mode of the destination that is about to be replaced (#318).
@@ -528,44 +538,14 @@ async function atomicWrite(
         // rename catches the synchronous takeover window: if the target's
         // existence state or content changed since the OCC read, the rename
         // would be a lost update over the takeover's bytes.
-        const targetExistsPostWrite = entryExists(resolvedTarget);
-        if (options.expectExists === false && targetExistsPostWrite) {
-          const staleConflict = new Error(
-            `OCC conflict: ${resolvedTarget} was created by a concurrent write during the write`
-          ) as NodeError;
-          staleConflict.code = 'ECONFLICT';
-          throw staleConflict;
+        if (options.expectExists === false && entryExists(resolvedTarget)) {
+          throw occConflict(`${resolvedTarget} was created by a concurrent write during the write`);
         }
         if (expectedFingerprint !== null) {
-          if (!targetExistsPostWrite) {
-            const staleConflict = new Error(
-              `OCC conflict: ${resolvedTarget} was deleted by a concurrent write during the write`
-            ) as NodeError;
-            staleConflict.code = 'ECONFLICT';
-            throw staleConflict;
-          }
-          let postWriteContent: string;
-          try {
-            postWriteContent = fs.readFileSync(resolvedTarget, 'utf8');
-          } catch (e: unknown) {
-            const readErr = e as NodeError;
-            if (readErr.code === 'ENOENT') {
-              const staleConflict = new Error(
-                `OCC conflict: ${resolvedTarget} was deleted by a concurrent write during the write`
-              ) as NodeError;
-              staleConflict.code = 'ECONFLICT';
-              throw staleConflict;
-            }
-            throw readErr;
-          }
-          const postWriteFingerprint = computeFingerprint(postWriteContent);
-          if (postWriteFingerprint !== expectedFingerprint) {
-            const staleConflict = new Error(
-              `OCC conflict: ${resolvedTarget} was modified by a concurrent takeover during the write`
-            ) as NodeError;
-            staleConflict.code = 'ECONFLICT';
-            throw staleConflict;
-          }
+          assertUnchangedOnDisk(resolvedTarget, expectedFingerprint, {
+            absent: 'was deleted by a concurrent write during the write',
+            modified: 'was modified by a concurrent takeover during the write',
+          });
         }
 
         fs.renameSync(tempPath, resolvedTarget);
@@ -588,8 +568,7 @@ async function atomicWrite(
         // Windows EPERM/EBUSY - retry with exponential backoff
         if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EBUSY')) {
           if (attempt < WINDOWS_RETRY_ATTEMPTS) {
-            const delay = WINDOWS_RETRY_INITIAL_DELAY * Math.pow(WINDOWS_RETRY_MULTIPLIER, attempt - 1);
-            await sleep(delay, WINDOWS_RETRY_JITTER);
+            await sleep(windowsRetryDelay(attempt));
             continue;
           }
         }

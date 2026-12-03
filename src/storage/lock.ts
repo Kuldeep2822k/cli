@@ -18,6 +18,7 @@ import crypto from 'crypto';
 import { assertContainedInVault } from './containment';
 import { foldIdentity } from './vault-walker';
 import { LockData, NodeError } from '../types';
+import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
 /**
  * Interval in milliseconds (15,000 ms) at which {@link Lock.startHeartbeat}
@@ -45,21 +46,11 @@ const STALE_TIMEOUT_OTHER = 120000;
  */
 const STALE_TIMEOUT = process.platform === 'win32' ? STALE_TIMEOUT_WINDOWS : STALE_TIMEOUT_OTHER;
 
-/**
- * Bounded retry parameters for Windows EPERM/EBUSY transient handle-holders on
- * the lock directory. Mirrors the constants at the top of `src/storage/atomic-write.ts`
- * so a persistent handle surfaces to the caller rather than hanging the CLI in a busy spin.
- *
- * @remarks
- * Only `WINDOWS_RETRY_ATTEMPTS` is Windows-specific. The four delay parameters are
- * the module's one backoff policy and are shared with the `ENOTEMPTY` budget below,
- * so a lock directory cannot be retried on two different schedules.
- */
-const WINDOWS_RETRY_ATTEMPTS = 5;
-const WINDOWS_RETRY_INITIAL_DELAY = 50; // ms
-const WINDOWS_RETRY_MULTIPLIER = 2;
-const WINDOWS_RETRY_JITTER = 0.25; // ±25%
-const WINDOWS_RETRY_MAX_DELAY = 300; // ms
+// The Windows `EPERM`/`EBUSY` retry budget and backoff live in
+// `./retry-policy` (#548 A10): `atomic-write.ts` waits out the same
+// antivirus/indexer handle over the same schedule, and two copies of one policy
+// are free to drift. The backoff is shared with the `ENOTEMPTY` budget below, so
+// a lock directory cannot be retried on two different schedules.
 
 /**
  * Retry budget for the `ENOTEMPTY` answer from `fs.rmdirSync` on a stale lock
@@ -79,8 +70,8 @@ const WINDOWS_RETRY_MAX_DELAY = 300; // ms
  * instead of this one.
  *
  * Module-private: consumed by {@link createLock}, and mirrored numerically by the
- * storage-lock tests the way they already mirror `WINDOWS_RETRY_ATTEMPTS`. Not
- * exported on the public storage barrel per the #131 census.
+ * storage-lock tests. Not exported on the public storage barrel per the #131
+ * census.
  */
 const ENOTEMPTY_RETRY_ATTEMPTS = 5;
 
@@ -111,7 +102,7 @@ const MAX_ACQUISITION_ITERATIONS = 20;
  * parks the thread for the requested duration instead of spinning on a
  * wall-clock poll — Node.js permits it on the main thread (unlike browsers),
  * so the wait is blocking but consumes no CPU. The caller already caps the
- * delay at `WINDOWS_RETRY_MAX_DELAY` (300 ms) per `atomicWrite` precedent.
+ * delay at `./retry-policy`'s 300 ms ceiling.
  *
  * @example
  * ```typescript
@@ -405,19 +396,9 @@ function spendEnotemptyBudget(attempts: number, targetPath: string, residual: st
       { repair: true }
     );
   }
-  // Same ±25% jitter and 300 ms ceiling the module already uses, so two processes
-  // clearing one directory do not wake in lockstep.
-  const baseDelay = WINDOWS_RETRY_INITIAL_DELAY * Math.pow(WINDOWS_RETRY_MULTIPLIER, spent - 1);
-  const jitterAmount = baseDelay * WINDOWS_RETRY_JITTER;
-  SyncWait.sleepMs(
-    Math.max(
-      0,
-      Math.min(
-        WINDOWS_RETRY_MAX_DELAY,
-        baseDelay + (Math.random() * 2 - 1) * jitterAmount
-      )
-    )
-  );
+  // The shared schedule (`./retry-policy`): ±25% jitter under the 300 ms
+  // ceiling, so two processes clearing one directory do not wake in lockstep.
+  SyncWait.sleepMs(windowsRetryDelay(spent));
   return spent;
 }
 
@@ -670,9 +651,8 @@ function createLock(lockDir: string, targetPath: string): LockData {
           continue;
         }
         // Windows EPERM/EBUSY: AV/indexer/another process briefly holds a
-        // handle on the lock directory. Bounded retry with exponential
-        // backoff and ±25% jitter, mirroring the policy in
-        // `src/storage/atomic-write.ts` so a
+        // handle on the lock directory. Bounded retry on the shared schedule in
+        // `./retry-policy` (the one `atomic-write.ts` also waits out), so a
         // persistent handle surfaces to the caller rather than spinning the
         // CLI at 100% CPU in a busy loop. createLock is synchronous, so we
         // busy-wait on a wall clock instead of yielding the event loop.
@@ -683,17 +663,8 @@ function createLock(lockDir: string, targetPath: string): LockData {
           // attempt — inferring the outcome from the attempt count alone
           // would rethrow a recovered lock.
           let exhausted = true;
-          for (let attempts = 0; attempts < WINDOWS_RETRY_ATTEMPTS; attempts++) {
-            const baseDelay = WINDOWS_RETRY_INITIAL_DELAY * Math.pow(WINDOWS_RETRY_MULTIPLIER, attempts);
-            const jitterAmount = baseDelay * WINDOWS_RETRY_JITTER;
-            const delay = Math.max(
-              0,
-              Math.min(
-                WINDOWS_RETRY_MAX_DELAY,
-                baseDelay + (Math.random() * 2 - 1) * jitterAmount
-              )
-            );
-            SyncWait.sleepMs(delay);
+          for (let attempt = 1; attempt <= WINDOWS_RETRY_ATTEMPTS; attempt++) {
+            SyncWait.sleepMs(windowsRetryDelay(attempt));
             try {
               fs.rmdirSync(lockDir);
               // Removal succeeded after a transient handle cleared: fall
