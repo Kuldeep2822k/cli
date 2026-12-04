@@ -12,8 +12,10 @@ import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
 import { getConfigPath } from './config-path';
+import { privacyNoticeStamp, privacyNoticeText, shouldShowPrivacyNotice } from './privacy-notice';
+import { probeProvider } from './provider-probe';
 import { isAffirmativeEnvFlag } from './env-flag';
-import { API_KEY_ENV, OpenAICompatibleProvider, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
+import { API_KEY_ENV, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
 
 /**
  * The directories a Windows user's own files live under — the roots a
@@ -136,12 +138,23 @@ function loadConfig(): PaleeConfig {
     const model = parsedConfig.model;
     const baseUrl = parsedConfig.baseUrl;
     const apiKey = parsedConfig.apiKey;
+    const aiPrivacyNoticeSeen = parsedConfig.aiPrivacyNoticeSeen;
+    const aiPrivacyNoticeOrigin = parsedConfig.aiPrivacyNoticeOrigin;
     const validConfig: PaleeConfig = {};
     if (typeof vaultPath === 'string') validConfig.vaultPath = vaultPath;
     if (typeof aiProvider === 'string') validConfig.aiProvider = aiProvider;
     if (typeof model === 'string') validConfig.model = model;
     if (typeof baseUrl === 'string') validConfig.baseUrl = baseUrl;
     if (typeof apiKey === 'string') validConfig.apiKey = apiKey;
+    // Without these two, a saved consent stamp is dropped on read and then erased by
+    // the next write: the notice would re-prompt forever and the file would silently
+    // forget that it had ever been acknowledged.
+    if (typeof aiPrivacyNoticeSeen === 'boolean') {
+      validConfig.aiPrivacyNoticeSeen = aiPrivacyNoticeSeen;
+    }
+    if (typeof aiPrivacyNoticeOrigin === 'string') {
+      validConfig.aiPrivacyNoticeOrigin = aiPrivacyNoticeOrigin;
+    }
     return validConfig;
   } catch (e: unknown) {
     const err = e as NodeError;
@@ -832,6 +845,40 @@ async function acquireConfigLock(
  * @throws {NodeError} `code: 'ECONFLICT'` when the lock cannot be acquired in
  * time; `fn`'s own errors pass through after the lock is released.
  */
+/**
+ * Shows the first-run privacy notice, then records that it was shown.
+ *
+ * @remarks
+ * Written to stderr so `--json` keeps a single document on stdout. Stamping at *show*
+ * time — not at an accept time that does not exist — is what stops the next consumer
+ * from re-prompting in the same session. The write takes the config lock because a
+ * concurrent `config set-*` would otherwise save a snapshot without the stamp.
+ */
+async function announcePrivacyNoticeIfNeeded(
+  config: PaleeConfig,
+  json: boolean,
+  settings: { baseUrl: string }
+): Promise<void> {
+  const decision = shouldShowPrivacyNotice({ ...config, baseUrl: settings.baseUrl });
+  if (!decision.show) return;
+
+  const displayed = { ...config, baseUrl: settings.baseUrl };
+  const text = privacyNoticeText(displayed);
+  console.error(json ? JSON.stringify({ notice: text, reason: decision.reason }) : text);
+
+  // Stamp the origin that was actually displayed. If another process repoints the
+  // client mid-run, recording the new origin would mark a disclosure nobody saw; the
+  // safe direction is to stamp the shown one, which re-prompts next time.
+  const stamp = privacyNoticeStamp(displayed);
+  await withConfigLock(() => {
+    // Merged into the freshly-locked read, so a concurrent `config set-*` that landed
+    // while the notice printed is not clobbered. The corrupt-file case is already
+    // handled upstream: settings are resolved before this runs, so an unreadable config
+    // never reaches here and its file is never overwritten.
+    saveConfig({ ...loadConfig(), ...stamp });
+  });
+}
+
 async function withConfigLock<T>(
   fn: () => T | Promise<T>,
   timing: { timeoutMs?: number; staleMs?: number } = {}
@@ -1368,13 +1415,19 @@ async function configCommand(
       // model can take tens of seconds, and failing that early would report a working
       // provider as broken.
       try {
-        const settings = resolveProviderSettings(loadConfig());
-        const provider = new OpenAICompatibleProvider(settings);
+        const config = loadConfig();
+        // Resolved before the notice, not after: validation sends nothing, and a config
+        // that fails it must not be stamped — writing the stamp would replace a file the
+        // user could still repair with a one-key object.
+        const settings = resolveProviderSettings(config);
+        // Ordering is the whole point of the notice: preflight and this probe both send
+        // a real request, so showing it afterwards would be a disclosure after the fact.
+        await announcePrivacyNoticeIfNeeded(config, json, settings);
+        // The cancellation scope, the provider and the single call live together in
+        // probeProvider: the adapter binds its signal at construction, so one instance
+        // serves exactly one request and is disposed with it.
         const started = process.hrtime.bigint();
-        const reply = await provider.complete({
-          messages: [{ role: 'user', content: 'Reply with exactly the word OK.' }],
-          temperature: 0,
-        });
+        const { reply, endpoint, model } = await probeProvider(settings);
         const elapsed = Number(process.hrtime.bigint() - started) / 1e6;
         const keyLabel =
           settings.keySource === 'env' ? `from $${API_KEY_ENV}`
@@ -1385,8 +1438,8 @@ async function configCommand(
           console.log(JSON.stringify({
             status: 'ok',
             reachable: true,
-            endpoint: provider.url,
-            model: provider.model,
+            endpoint,
+            model,
             key_source: settings.keySource,
             reply: replyText,
             latency_ms: Math.round(elapsed),
@@ -1397,8 +1450,8 @@ async function configCommand(
           return;
         }
         console.log('✓ Provider reachable');
-        console.log(`  Endpoint: ${provider.url}`);
-        console.log(`  Model:    ${provider.model}`);
+        console.log(`  Endpoint: ${endpoint}`);
+        console.log(`  Model:    ${model}`);
         console.log(`  Key:      ${keyLabel}`);
         console.log(`  Reply:    ${replyText} (${elapsed.toFixed(0)} ms)`);
         if (reply.usage) {
