@@ -434,6 +434,8 @@ export interface CacheEntry<T = unknown> {
   data: T;
   /** Timestamp (epoch ms) when cache validity was last verified */
   lastVerified: number;
+  /** A caller-supplied stat was used; verify the fingerprint once on first get. */
+  verifyOnce?: boolean;
 }
 
 // ─── Frontmatter ────────────────────────────────────────────────────

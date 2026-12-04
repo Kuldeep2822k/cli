@@ -7,6 +7,7 @@ import { programName } from './program-name';
 import { sanitizeForDisplay } from './display-safety';
 import {
   loadTopics,
+  loadTopicMetadata,
   parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
@@ -49,8 +50,12 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
     const target = resolveVaultTarget(config, { json: false });
     if (!target) return;
     const vaultPath = target.vaultPath;
-    const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    // WS6-006: resolving a query needs only each note's identity — id, title,
+    // path — and the metadata-only scan produces exactly those values without
+    // reading a body or hashing one. The single note this command rewrites is
+    // read in full below, so vault-wide body reads are not part of a review.
+    const metadata = loadTopicMetadata(vaultPath);
+    const resolution = resolveTopicQuery(metadata, topicQuery);
 
     if (resolution.kind === 'none') {
       console.error(`Error: No topic found matching "${topicQuery}"`);
@@ -68,8 +73,38 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
       return;
     }
 
-    const topic = resolution.topic;
+    // The resolved note is the only body this command needs, and
+    // `loadTopics` with an explicit file list skips the vault walk entirely.
+    // A note that resolved from metadata but cannot be read back now was
+    // removed between the two passes — the same race the pre-write re-read
+    // below reports as a conflict.
+    const [topic] = loadTopics(vaultPath, { files: [resolution.topic.filePath] });
+    if (topic === undefined) {
+      const missingErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
+      ) as NodeError;
+      missingErr.code = 'ECONFLICT';
+      throw missingErr;
+    }
     const { filePath } = topic;
+    // The metadata pass resolved topic A; this body read must still be A. If the
+    // path was replaced by topic B in between, both fingerprints below describe B
+    // and the write would silently move B's schedule. The old full-snapshot path
+    // caught this because resolution and the fingerprint came from one read.
+    if (topic.palee_id !== resolution.topic.palee_id) {
+      const identityErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed from ${sanitizeForDisplay(resolution.topic.palee_id)} to ${sanitizeForDisplay(topic.palee_id)} after resolution`
+      ) as NodeError;
+      identityErr.code = 'ECONFLICT';
+      throw identityErr;
+    }
+    if (topic.title !== resolution.topic.title) {
+      const titleErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title from "${sanitizeForDisplay(resolution.topic.title)}" to "${sanitizeForDisplay(topic.title)}" after resolution`
+      ) as NodeError;
+      titleErr.code = 'ECONFLICT';
+      throw titleErr;
+    }
     const initialFingerprint = computeFingerprint(topic.content);
 
     // OCC TOCTOU Protection: Re-read disk immediately prior to write

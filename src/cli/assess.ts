@@ -5,6 +5,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
 import { resolveTopicQuery } from './topic-query';
 import {
   loadTopics,
+  loadTopicMetadata,
   parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
@@ -185,8 +186,12 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     const target = resolveVaultTarget(config, { json: false });
     if (!target) return;
     const vaultPath = target.vaultPath;
-    const loaded = loadTopics(vaultPath);
-    const resolution = resolveTopicQuery(loaded, topicQuery);
+    // WS6-006: the query resolves on note identity alone (id, title, path), so
+    // the scan reads each frontmatter head instead of every body. The resolved
+    // note is read in full below, and the availability diff is a pure graph
+    // pass over the same metadata — `TopicMetadata` is a `TopicNode`.
+    const metadata = loadTopicMetadata(vaultPath);
+    const resolution = resolveTopicQuery(metadata, topicQuery);
 
     if (resolution.kind === 'none') {
       console.error(`Error: No topic found matching "${topicQuery}"`);
@@ -204,8 +209,35 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
       return;
     }
 
-    const topic = resolution.topic;
+    // The resolved note is the only body this command needs; an explicit file
+    // list stops `loadTopics` from walking the vault a second time. A note that
+    // resolved from metadata but is unreadable now was removed between passes.
+    const [topic] = loadTopics(vaultPath, { files: [resolution.topic.filePath] });
+    if (topic === undefined) {
+      const missingErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} does not exist or was removed`
+      ) as NodeError;
+      missingErr.code = 'ECONFLICT';
+      throw missingErr;
+    }
     const { filePath } = topic;
+    // The metadata pass resolved topic A; this body read must still be A. If the
+    // path was replaced by topic B in between, both fingerprints below describe B
+    // and the assessment would be recorded against the wrong note.
+    if (topic.palee_id !== resolution.topic.palee_id) {
+      const identityErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed from ${sanitizeForDisplay(resolution.topic.palee_id)} to ${sanitizeForDisplay(topic.palee_id)} after resolution`
+      ) as NodeError;
+      identityErr.code = 'ECONFLICT';
+      throw identityErr;
+    }
+    if (topic.title !== resolution.topic.title) {
+      const titleErr = new Error(
+        `OCC conflict: Topic note ${sanitizeForDisplay(resolution.topic.filePath)} changed its title from "${sanitizeForDisplay(resolution.topic.title)}" to "${sanitizeForDisplay(topic.title)}" after resolution`
+      ) as NodeError;
+      titleErr.code = 'ECONFLICT';
+      throw titleErr;
+    }
     const initialFingerprint = computeFingerprint(topic.content);
 
     // OCC TOCTOU protection: re-read disk immediately prior to write
@@ -248,7 +280,7 @@ async function assessCommand(topicQuery: string, options: AssessOptions = {}): P
     // The effect on dependents is computed from the snapshot taken before any
     // write, so a `--dry-run` preview and a recording report the same numbers
     // and neither can drift from the other (#269).
-    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(loaded, topic.palee_id, previousMastery, topicMastery);
+    const { unlocked, newlyBlocked } = assessmentAvailabilityDiff(metadata, topic.palee_id, previousMastery, topicMastery);
 
     if (options.dryRun) {
       // Every check a recording runs has passed by this point: the vault, the
