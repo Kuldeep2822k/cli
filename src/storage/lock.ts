@@ -689,12 +689,14 @@ function createLock(lockDir: string, targetPath: string): LockData {
             }
           }
           if (exhausted) {
-            // Budget exhausted: rethrow the original EPERM/EBUSY so a
-            // persistent handle surfaces to the caller as a real error
-            // rather than a hang. This exits 5, not the 4 INV-09 promises for a
-            // persistent lock; closing that gap moves an assertion the storage
-            // tests pin on purpose, so it is tracked separately (ADR-0036).
-            throw rmErr;
+            // Budget exhausted: the lock directory is still held by another
+            // handle. Report it as a lock conflict (ECONFLICT, exit 4) rather
+            // than rethrowing the raw EPERM/EBUSY (exit 5), which is what
+            // INV-09 promises and what every other acquisition failure does.
+            // The original code is named in the message for diagnostics.
+            throw lockConflict(
+              `${targetPath} is still held by another process after the transient-handle retry budget (${(rmErr as NodeError).code ?? 'EPERM'})`
+            );
           }
           continue;
         }

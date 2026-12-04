@@ -4,6 +4,9 @@
 
 Accepted
 
+Amended by ADR-0039: the exhausted `EPERM`/`EBUSY` budget now throws
+`ECONFLICT` (exit 4) instead of rethrowing the raw filesystem error (exit 5).
+
 ## Context
 
 `createLock` recovers a stale lock by quarantining the records it observed, deleting what it can, and then removing the lock directory with `rmdirSync`. Three failure codes reached that removal and were answered three different ways: `ENOTEMPTY` and `ENOENT` shared one unconditional `continue` with no sleep and no bound, `EPERM`/`EBUSY` spent a five-attempt budget on Windows only, and everything else was rethrown.

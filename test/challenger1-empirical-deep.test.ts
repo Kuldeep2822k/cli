@@ -435,18 +435,18 @@ describe('Empirical Challenger 1: Deep Verification & Stress Test Suite', () => 
       // 1. Parent directory escape
       assert.throws(() => {
         ensureVaultDirectory(env.vaultDir, '../escaped.md');
-      }, /escaped|escapes vault/i);
+      }, /escaped|escapes (the )?vault/i);
 
       // 2. Deep relative escape
       assert.throws(() => {
         ensureVaultDirectory(env.vaultDir, 'nested/../../escaped.md');
-      }, /escaped|escapes vault/i);
+      }, /escaped|escapes (the )?vault/i);
 
       // 3. Absolute path outside vault
       const outsideDir = path.resolve(env.vaultDir, '..', 'completely-outside');
       assert.throws(() => {
         ensureVaultDirectory(env.vaultDir, path.join(outsideDir, 'note.md'));
-      }, /escaped|escapes vault/i);
+      }, /escaped|escapes (the )?vault/i);
     });
 
     test('roadmap with ../escape path fails at validation (exit code 3), blocking entire import', () => {

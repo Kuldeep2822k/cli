@@ -28,6 +28,7 @@ import {
   parseFrontmatter,
   hasCompletedSession,
   isConflictError,
+  isContainmentError,
   MAX_HOT_WORDS,
 } from '../src/storage';
 
@@ -750,9 +751,33 @@ ${body}
     // Outside boundary security check
     const outsideFile = path.join(testVaultPath, 'outside.md');
     fs.writeFileSync(outsideFile, 'outside');
+    // Outside boundary is a containment refusal (ECONTAINMENT, exit 3), not a
+    // plain Error that would classify as an unexpected crash (exit 5).
     assert.throws(() => {
       deleteSessionNote(testVaultPath, outsideFile);
-    }, /Security error: Cannot delete session file outside sessions directory/);
+    }, (err: unknown) => isContainmentError(err)
+      && /refusing to write outside the vault.*outside\.md/.test(String((err as Error).message)));
+  });
+
+  test('deleteSessionNote accepts a cwd-relative target path', async () => {
+    const sessionId = generateSessionId();
+    const sessionPath = await writeSessionNote(testVaultPath, {
+      session_id: sessionId,
+      topic_id: 'T-del-relative',
+      started_at: '2026-08-30T10:00:00.000Z',
+      ended_at: '2026-08-30T10:10:00.000Z',
+    }, 'Session to delete via a relative path');
+
+    const previousCwd = process.cwd();
+    try {
+      process.chdir(testVaultPath);
+      const relative = path.relative(process.cwd(), sessionPath);
+      assert.ok(relative.length > 0 && !path.isAbsolute(relative));
+      deleteSessionNote(testVaultPath, relative);
+      assert.strictEqual(fs.existsSync(sessionPath), false, 'a cwd-relative path must delete the same file');
+    } finally {
+      process.chdir(previousCwd);
+    }
   });
 
   test('recoverDraft with malformed or missing started_at timestamp produces non-NaN duration_minutes', async () => {
