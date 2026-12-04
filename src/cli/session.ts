@@ -20,6 +20,7 @@ import {
   rebuildHotAndIndex,
   updateHotMemory,
   readHotMemory,
+  deriveHotState,
   resolveActiveTopic,
   writeSessionNote,
   writeDraftCheckpoint,
@@ -33,7 +34,7 @@ import {
   hasCompletedSession,
   formatCheckpointMarker,
 } from '../storage';
-import type { LoadedTopic } from '../storage';
+import type { DerivedHotState, LoadedTopic } from '../storage';
 import { resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
@@ -444,33 +445,50 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         return;
       }
 
-      // Check / rebuild hot memory
+      // Check / rebuild hot memory.
+      //
+      // WS7-004: `rebuildHotAndIndex` followed by `updateHotMemory` wrote
+      // `hot.md` twice — once with the derived state, once with the active topic
+      // this start supplies — under two separate locks. What the rebuild
+      // contributes is its *derived fields* (last_session, the distilled body,
+      // the marker's started_at), not a file; so a fresh or corrupt working
+      // memory derives them here and the one write below carries the final
+      // active topic. `index.md` is deliberately not regenerated: no canonical
+      // session changed, and it is a rebuildable projection whose absence is a
+      // legal state (ADR-0008).
       const hotPath = path.join(vaultPath, '.palee', 'hot.md');
-      if (!fs.existsSync(hotPath)) {
-        // stdout carries exactly one JSON document in machine mode, so the notice
-        // that precedes it has no place there.
+      const hotExisted = fs.existsSync(hotPath);
+      const hotRead = readHotMemory(vaultPath);
+      let derived: DerivedHotState | null = null;
+
+      if (hotRead.state === 'missing') {
+        // Present a moment ago and gone now is the pre-refactor exit-5 race, not
+        // a fresh vault: the existence probe is the caller's evidence, and a
+        // start must not silently create working memory that vanished under it.
+        if (hotExisted) {
+          throw new Error('.palee/hot.md disappeared during session start');
+        }
         if (!jsonMode) console.log('Building working memory (hot.md)...');
-        await rebuildHotAndIndex(vaultPath);
-      }
-
-      let hotRead = readHotMemory(vaultPath);
-      let { frontmatter, body } = hotRead;
-
-      if (hotRead.state === 'corrupt' || hotRead.state === 'schema-invalid') {
+        derived = deriveHotState(vaultPath);
+      } else if (hotRead.state === 'corrupt' || hotRead.state === 'schema-invalid') {
         warn('Corrupt hot memory detected. Rebuilding...');
         await resetHotMemory(vaultPath);
-        await rebuildHotAndIndex(vaultPath);
-        hotRead = readHotMemory(vaultPath);
-        frontmatter = hotRead.frontmatter;
-        body = hotRead.body;
+        derived = deriveHotState(vaultPath);
       }
 
-      // hot.md was verified present (or just rebuilt) above; `missing` here means it
-      // was removed in that window. The pre-refactor code hit this via an unguarded
-      // readFileSync and failed with exit 5 — preserve that outcome instead of
-      // reporting a successful start against a vanished working memory.
-      if (hotRead.state === 'missing') {
-        throw new Error('.palee/hot.md disappeared during session start');
+      let { frontmatter, body } = hotRead;
+      if (derived) {
+        // The file on disk is being replaced by the single write below; these are
+        // exactly the fields the rebuild would have derived into it, so the
+        // resolution, the already-active warning and the started_at preservation
+        // below all read the same values they used to read from the rebuilt file.
+        frontmatter = {
+          palee_schema: 1,
+          last_session: derived.lastSessionId,
+          active_topic: derived.activeTopicId,
+          started_at: derived.startedAt,
+        };
+        body = derived.body;
       }
 
       const existingActive = frontmatter && typeof frontmatter.active_topic === 'string'
@@ -480,17 +498,40 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         ? frontmatter.started_at.trim()
         : '';
 
+      // The derived state stands in for the file the rebuild used to write: with
+      // no `--topic`, the marker's topic inside it is what the re-read of the
+      // rebuilt hot.md would have resolved (#302 fallback).
+      const derivedTopic = derived === null
+        ? null
+        : resolveActiveTopic({ state: 'ok', frontmatter: { palee_schema: 1, active_topic: derived.activeTopicId }, body: '' });
+
       const resolvedTopic = explicitOutcome
         ? explicitOutcome.kind === 'topic'
           ? explicitOutcome.topicId
           : null
-        : resolveSessionTopic(vaultPath, options.topic);
+        : derivedTopic ?? resolveSessionTopic(vaultPath, options.topic);
 
       // #546: with no --topic and no active topic in hot.md there is nothing to open
       // a session for. The old flow fell through to the success banner and exit 0
       // while the write gate below skipped everything, so the follow-up `end` found
       // no session. Refuse instead — a start that writes nothing is not a start.
       if (!resolvedTopic) {
+        // A corrupt working memory is still repaired (INV-45) even though this
+        // start is refused: leaving malformed bytes in place would fail every
+        // later command, and the derivation above is the rebuild. One write —
+        // the same one the started path below would have made, minus an active
+        // topic. A missing hot.md is initialized here even though the start is
+        // refused (#546): the next command must not inherit a vault with no
+        // working memory.
+        if (derived !== null) {
+          await updateHotMemory(
+            vaultPath,
+            derived.lastSessionId,
+            derived.activeTopicId,
+            derived.body,
+            derived.startedAt
+          );
+        }
         emitError('No topic to start. Specify --topic <topic-id>.', options);
         process.exitCode = ExitCode.Usage;
         return;
@@ -650,7 +691,23 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
     }
 
     if (action === 'end') {
-      const topicOutcome = resolveSessionTopicResolution(vaultPath, options.topic, { tolerateActiveTopic: true });
+      // A failed index rebuild can leave `hot.md` with its active topic already
+      // cleared while the active-session marker survives. Recover the topic from
+      // that marker so the retried end reaches `already_recorded` instead of
+      // reporting "no active session".
+      const activeSession = readActiveSession(vaultPath);
+      // The marker's topic is trusted state: a retry after an index failure must
+      // not require the note to still exist (`already_recorded` can clear it).
+      // An explicit `--topic` matching that marker is the same trusted retry;
+      // every other explicit query still goes through lookup validation.
+      const explicitTopic = options.topic?.trim();
+      const topicOutcome: SessionTopicOutcome = explicitTopic
+        ? explicitTopic === activeSession?.topic_id
+          ? { kind: 'topic', topicId: activeSession.topic_id }
+          : resolveSessionTopicResolution(vaultPath, explicitTopic, { tolerateActiveTopic: true })
+        : activeSession?.topic_id
+          ? { kind: 'topic', topicId: activeSession.topic_id }
+          : resolveSessionTopicResolution(vaultPath, undefined, { tolerateActiveTopic: true });
       if (isSessionTopicFailure(topicOutcome)) {
         reportUnresolvedSessionTopic(topicOutcome, jsonMode);
         return;
@@ -666,23 +723,12 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       const nowIso = new Date().toISOString();
       const nowTime = new Date(nowIso).getTime();
-      const activeSession = readActiveSession(vaultPath);
       if (activeSession?.topic_id === topicId && hasCompletedSession(vaultPath, activeSession.session_id)) {
-        await rebuildHotAndIndex(vaultPath);
-        const rebuiltHot = readHotMemory(vaultPath);
-        const rebuiltFrontmatter = rebuiltHot.frontmatter;
-        const rebuiltActiveTopic = rebuiltFrontmatter && typeof rebuiltFrontmatter.active_topic === 'string'
-          ? rebuiltFrontmatter.active_topic.trim()
-          : '';
-        if (rebuiltActiveTopic === topicId) {
-          const lastSessionId = typeof rebuiltFrontmatter?.last_session === 'string'
-            ? rebuiltFrontmatter.last_session
-            : null;
-          const startedAt = typeof rebuiltFrontmatter?.started_at === 'string'
-            ? rebuiltFrontmatter.started_at
-            : null;
-          await updateHotMemory(vaultPath, lastSessionId, null, rebuiltHot.body || '', startedAt);
-        }
+        // One rebuild writes the post-end derived views (WS7-004): `endingTopicId`
+        // records the cleared active topic in the same `hot.md` write that goes
+        // with the regenerated `index.md`, instead of a second `updateHotMemory`
+        // rewriting the file moments later.
+        await rebuildHotAndIndex(vaultPath, { endingTopicId: topicId });
         await clearActiveSession(vaultPath);
         const sessionPath = path.join(vaultPath, '.palee', 'sessions', `${activeSession.session_id}.md`);
         if (jsonMode) {
@@ -865,41 +911,17 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         }
       }
 
-      // Regenerate derived views
-      await rebuildHotAndIndex(vaultPath);
+      // Regenerate derived views. One rebuild writes the post-end state in one
+      // pass (WS7-004): `endingTopicId` clears the active topic this end just
+      // recorded, and `lastSessionId` pins the note written above as
+      // `last_session` — so `hot.md` is written once, beside `index.md`, instead
+      // of a second `updateHotMemory` rewriting it under a second lock. The
+      // marker is cleared after the rebuild, as before: a failed rebuild leaves
+      // it intact so a retry finds the same session ID and reports
+      // `already_recorded` rather than minting a duplicate.
+      await rebuildHotAndIndex(vaultPath, { endingTopicId: topicId, lastSessionId: sessionId });
       if (activeSession?.topic_id === topicId) {
         await clearActiveSession(vaultPath);
-      }
-
-      // #442 (bug 2): mark the session ended. `rebuildHotAndIndex` re-derives
-      // `active_topic` from the newest completed session, so after this end it names
-      // the topic just recorded — clear it to null so the next `session end` does not
-      // find this topic active and mint a phantom. Clear ONLY when the rebuilt
-      // `active_topic` is the topic we ended; if the rebuild surfaced a different topic
-      // as newest, leave that marker intact rather than clobber another topic's state.
-      // `started_at` is preserved so hot.md still agrees with the recorded session
-      // (#329). A failed clear leaves hot.md stale (the resurrect risk returns), so it
-      // is surfaced, not swallowed; the session itself is already on disk, so this only
-      // escalates the exit code.
-      try {
-        const postRebuild = readHotMemory(vaultPath);
-        const postActive = postRebuild.frontmatter && typeof postRebuild.frontmatter.active_topic === 'string'
-          ? postRebuild.frontmatter.active_topic.trim()
-          : '';
-        const preservedStart = postRebuild.frontmatter && typeof postRebuild.frontmatter.started_at === 'string'
-          ? postRebuild.frontmatter.started_at
-          : null;
-        const clearActive = postActive === topicId;
-        await updateHotMemory(
-          vaultPath, sessionId, clearActive ? null : (postActive || null), postRebuild.body || '', preservedStart
-        );
-      } catch (e: unknown) {
-        warn(
-          `Session ${sessionId} was recorded, but hot.md's active-session marker could not ` +
-            `be cleared (${(e as Error).message}). Run palee session start to reset working memory.`
-        );
-        const code = exitCodeFor(e);
-        process.exitCode = code === ExitCode.Conflict ? ExitCode.Conflict : ExitCode.PartialImport;
       }
 
       if (jsonMode) {

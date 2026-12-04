@@ -116,20 +116,25 @@ export function validateVaultPath(vaultPath?: string, options: VaultValidationOp
   }
 
   const resolved = path.resolve(vaultPath);
-  if (!fs.existsSync(resolved)) {
-    reportError(`Vault path not found: ${resolved}`);
-    return null;
-  }
-
+  // One stat answers existence and type together (WS7-005): the `existsSync`
+  // probe before it asked the same question and could only answer yes/no, while
+  // `statSync` distinguishes "not there" from "not accessible" — the two
+  // messages this function already had. Every read-only command used to pay
+  // both probes plus `accessSync` before the walker paid its own set.
+  let stat: fs.Stats;
   try {
-    const stat = fs.statSync(resolved);
-    if (!stat.isDirectory()) {
-      reportError(`Vault path is not a directory: ${resolved}`);
+    stat = fs.statSync(resolved);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      reportError(`Vault path not found: ${resolved}`);
       return null;
     }
-  } catch (err: unknown) {
     const error = err as Error;
     reportError(`Cannot access vault path: ${error.message}`);
+    return null;
+  }
+  if (!stat.isDirectory()) {
+    reportError(`Vault path is not a directory: ${resolved}`);
     return null;
   }
 

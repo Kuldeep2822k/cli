@@ -28,7 +28,7 @@
  */
 
 // Hot/index/active-session — the `.palee/` top-level working state.
-export type { HotMemoryRead, HotMemoryReadState } from './hot-index';
+export type { HotMemoryRead, HotMemoryReadState, DerivedHotState, RebuildHotAndIndexOptions } from './hot-index';
 export {
   MAX_HOT_WORDS,
   readHotMemory,
@@ -40,6 +40,7 @@ export {
   resetHotMemory,
   regenerateIndex,
   rebuildHotAndIndex,
+  deriveHotState,
   readActiveSession,
   writeActiveSession,
   clearActiveSession,

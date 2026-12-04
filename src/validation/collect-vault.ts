@@ -159,5 +159,140 @@ function collectVault(
   };
 }
 
-export { collectVault };
+export { collectVault, recollectAfterRepairs };
 export default collectVault;
+
+/**
+ * What a `--fix` pass changed, as the report re-validation needs it.
+ *
+ * @remarks
+ * Absolute paths rather than contents: the report describes the vault as it is
+ * after the pass, so the collector re-reads exactly these notes — the same bytes
+ * a full second collection would have read, without re-reading the notes the
+ * pass did not touch.
+ */
+export interface RepairRecollection {
+  /** Absolute paths of the notes the repair pass wrote */
+  writtenFiles: readonly string[];
+  /** Whether the pass regenerated `.palee/hot.md` and `.palee/index.md` */
+  derivedViewsRebuilt: boolean;
+}
+
+/**
+ * Rebuilds the validation context for the post-repair report.
+ *
+ * @param context - The snapshot the findings and repairs came from
+ * @param recollection - What the repair pass wrote (see {@link RepairRecollection})
+ * @returns A context reflecting the post-repair state
+ *
+ * @remarks
+ * WS7-003: `validate --fix` used to call {@link collectVault} a second time,
+ * re-reading and re-parsing the entire vault after repairing one note (206 reads
+ * for 102 unique paths on a 100-note vault). The first snapshot is still valid
+ * for every note the pass did not write, so only those notes are re-read, and the
+ * derived views are re-read only when the pass rebuilt them. The guarantee that
+ * the report sees post-write bytes for every changed file is unchanged: each
+ * written path is re-read here, and a file that is no longer readable is carried
+ * as a read failure exactly as a fresh collection would report it.
+ *
+ * Two deliberate leftovers of the old second pass go with it: a note that was
+ * unreadable during collection is re-read too (it may have been transiently
+ * locked, and today's second pass could clear that warning), and `readIncomplete`
+ * is recomputed from the merged snapshot rather than inherited.
+ */
+function recollectAfterRepairs(
+  context: ValidationContext,
+  recollection: RepairRecollection
+): ValidationContext {
+  const reread = new Set<string>(recollection.writtenFiles);
+  for (const note of context.notes) {
+    if (note.readError !== undefined) reread.add(note.absolutePath);
+  }
+
+  let notes = context.notes;
+  let topics = context.topics;
+
+  if (reread.size > 0) {
+    // `scanNotes` re-reads each listed file once and keeps its per-file parse
+    // verdict, so a note that vanished mid-repair becomes a `readError` entry
+    // rather than a silently stale topic.
+    const scanned = scanNotes(context.vaultPath, { files: [...reread], includeContent: true });
+    const scannedByPath = new Map(scanned.map((note) => [note.absolutePath, note]));
+    notes = context.notes.map((note) => scannedByPath.get(note.absolutePath) ?? note);
+
+    // Reload the topics for the same files from the scanned bytes: the loader's
+    // normalization (ids, clamped scores, dependencies) must not be re-implemented
+    // here, and snapshot injection means no second read.
+    const readableFiles: string[] = [];
+    const contents = new Map<string, string>();
+    const parsedFrontmatter = new Map<string, Record<string, unknown> | null>();
+    for (const note of scanned) {
+      if (note.content === undefined) continue;
+      readableFiles.push(note.absolutePath);
+      contents.set(note.absolutePath, note.content);
+      if (note.parseError === undefined) {
+        parsedFrontmatter.set(note.absolutePath, note.frontmatter);
+      }
+    }
+    const reloaded = loadTopics(context.vaultPath, {
+      files: readableFiles,
+      contents,
+      parsedFrontmatter,
+      cache: new FileCache<LoadedTopic>(),
+    });
+    const reloadedByPath = new Map(reloaded.map((topic) => [topic.filePath, topic]));
+    // A written note that no longer loads as a topic is dropped rather than kept
+    // with its pre-repair metadata; a path that still loads replaces the stale
+    // entry in place, preserving the collector's deterministic order.
+    topics = context.topics
+      .map((topic) => reloadedByPath.get(topic.filePath) ?? (reread.has(topic.filePath) ? null : topic))
+      .filter((topic): topic is LoadedTopic => topic !== null);
+    // A note that was unreadable in the first snapshot and is readable now was
+    // never in `context.topics`, so the map/filter above cannot reintroduce it.
+    // Append those recovered topics in the collector's deterministic scan order.
+    const presentPaths = new Set(topics.map((topic) => topic.filePath));
+    for (const recovered of reloaded) {
+      if (!presentPaths.has(recovered.filePath)) {
+        topics.push(recovered);
+        presentPaths.add(recovered.filePath);
+      }
+    }
+  }
+
+  let sessionIndex = context.sessionIndex;
+  let hotMemory = context.hotMemory;
+  let memoryReadErrors = context.memoryReadErrors;
+
+  if (recollection.derivedViewsRebuilt) {
+    // The rebuild refuses an incomplete snapshot (`readIncomplete`), so there can
+    // be no session-note or component read failure to preserve here: both derived
+    // views are simply the files the pass has just written.
+    memoryReadErrors = [];
+    sessionIndex = readSessionIndex(context.vaultPath, memoryReadErrors);
+    try {
+      hotMemory = readHotMemoryForValidation(context.vaultPath);
+    } catch (err: unknown) {
+      hotMemory = { state: 'missing', frontmatter: null, body: '' };
+      memoryReadErrors.push({
+        path: '.palee/hot.md',
+        readError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const readIncomplete =
+    notes.some((note) => note.readError !== undefined) ||
+    context.sessions.some((session) => session.readError !== undefined) ||
+    memoryReadErrors.length > 0;
+
+  return {
+    ...context,
+    notes,
+    topics,
+    sessionIndex,
+    hotMemory,
+    memoryReadErrors,
+    readIncomplete,
+  };
+}
+

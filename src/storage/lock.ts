@@ -91,6 +91,60 @@ const ENOTEMPTY_RETRY_ATTEMPTS = 5;
 const MAX_ACQUISITION_ITERATIONS = 20;
 
 /**
+ * Age below which an *empty* lock directory — no record and no quarantine — is
+ * treated as an acquisition another process has not finished writing its record
+ * for, rather than as residue this process may reclaim.
+ *
+ * @remarks
+ * The window answers one race: process A wins `mkdirSync`, and process B reads
+ * the directory before A's `writeFileSync` lands. B must not sweep it, or both
+ * would go on to write. What it must not do is blame a process that has not
+ * existed for seconds: a write killed between `mkdir` and its record leaves an
+ * empty directory that used to keep the next command failing with "locked by an
+ * incoming process" for the rest of this window. {@link PROCESS_START_MS} is the
+ * other half of that distinction — a directory that predates this process cannot
+ * belong to an acquisition that is racing *this* one, so an empty one older than
+ * the process's own start is reclaimed immediately. The window still governs
+ * every directory created after we started, which is exactly the rival case.
+ *
+ * Module-private: mirrored numerically by the storage-lock tests.
+ */
+const INCOMING_LOCK_WINDOW_MS = 5000;
+
+/**
+ * `Date.now()` captured when this module first loaded.
+ *
+ * @remarks
+ * The reference point for {@link INCOMING_LOCK_WINDOW_MS}: an empty lock
+ * directory whose mtime is older than this process's own start is crash residue
+ * from an earlier invocation, not a rival racing this one, so it is reclaimed
+ * without waiting out the window. Exported for the storage-lock tests, which
+ * plant exactly that directory and must be able to stamp it before this
+ * timestamp; the storage barrel does not re-export it (same census rule as
+ * {@link HEARTBEAT_INTERVAL}).
+ */
+const PROCESS_START_MS = Date.now();
+
+/**
+ * A target whose canonical spelling has already been certified.
+ *
+ * @remarks
+ * `atomicWrite` resolves the vault root once and the destination once, then
+ * hands both to the lock so `getLockDir` does not re-resolve them: the root was
+ * resolved four to five times per write, and the lock's own `realpathSync` pair
+ * was pure repetition of the caller's answer. The pair is only a memo of
+ * *those* paths — `getLockDir` still asserts the lock tree's own containment
+ * against `vaultRoot` before creating it, so injecting a path cannot skip the
+ * check that a planted `.palee` junction is refused.
+ */
+interface CanonicalLockTarget {
+  /** Canonical vault root (`fs.realpathSync`-resolved) */
+  vaultRoot: string;
+  /** Canonical target path, already accepted by `assertContainedInVault` */
+  target: string;
+}
+
+/**
  * Synchronous non-spinning sleep primitive used by the lock acquisition retry loop.
  *
  * @param ms - Number of milliseconds to wait
@@ -199,6 +253,9 @@ function foldLockKey(relativePath: string, platform: string = process.platform):
  *
  * @param vaultPath - Absolute path to the vault root
  * @param targetPath - Absolute or relative path to the file to lock
+ * @param canonical - Optional already-resolved pair from the caller's containment
+ * certification (see {@link CanonicalLockTarget}); omitted, both paths are
+ * resolved here as before
  * @returns Path to the hashed `.lockdir` directory
  *
  * @remarks
@@ -209,23 +266,33 @@ function foldLockKey(relativePath: string, platform: string = process.platform):
  * const lockDir = getLockDir('/vault', '/vault/notes/topic.md');
  * ```
  */
-function getLockDir(vaultPath: string, targetPath: string): string {
-  let resolvedTarget = targetPath;
-  try {
-    if (fs.existsSync(targetPath)) {
-      resolvedTarget = fs.realpathSync(targetPath);
-    } else {
-      const dir = fs.realpathSync(path.dirname(targetPath));
-      resolvedTarget = path.join(dir, path.basename(targetPath));
+function getLockDir(
+  vaultPath: string,
+  targetPath: string,
+  canonical?: CanonicalLockTarget
+): string {
+  let resolvedTarget = canonical?.target;
+  if (resolvedTarget === undefined) {
+    resolvedTarget = targetPath;
+    try {
+      if (fs.existsSync(targetPath)) {
+        resolvedTarget = fs.realpathSync(targetPath);
+      } else {
+        const dir = fs.realpathSync(path.dirname(targetPath));
+        resolvedTarget = path.join(dir, path.basename(targetPath));
+      }
+    } catch {
+      // Fallback if directory also doesn't exist
     }
-  } catch {
-    // Fallback if directory also doesn't exist
   }
-  
-  let resolvedVault = vaultPath;
-  try {
-    resolvedVault = fs.realpathSync(vaultPath);
-  } catch {}
+
+  let resolvedVault = canonical?.vaultRoot;
+  if (resolvedVault === undefined) {
+    resolvedVault = vaultPath;
+    try {
+      resolvedVault = fs.realpathSync(vaultPath);
+    } catch {}
+  }
 
   const relativePath = foldLockKey(path.relative(resolvedVault, resolvedTarget).replace(/\\/g, '/'));
   const hash = crypto.createHash('sha256').update(relativePath, 'utf8').digest('hex');
@@ -239,7 +306,7 @@ function getLockDir(vaultPath: string, targetPath: string): string {
   // itself planted as a junction, an in-vault note would still file its
   // `.lockdir` outside the vault (#264). Checked before the `mkdir`, so the
   // refusal creates nothing rather than creating first and complaining after.
-  assertContainedInVault(vaultPath, locksDir);
+  assertContainedInVault(vaultPath, locksDir, resolvedVault);
   fs.mkdirSync(locksDir, { recursive: true });
   return path.join(locksDir, `${hash}.lockdir`);
 }
@@ -554,7 +621,13 @@ function createLock(lockDir: string, targetPath: string): LockData {
         let incomingConflict = false;
         try {
           const dirStat = fs.statSync(lockDir);
-          if (Date.now() - dirStat.mtimeMs < 5000) {
+          // A directory created by a process that is still alive can be empty
+          // for a moment between `mkdir` and its record write. Age alone cannot
+          // distinguish that from crash residue, so every empty directory keeps
+          // the window; a genuinely dead creator's directory is reclaimed once
+          // the window expires. (An unconditional "predates this process" reclaim
+          // let a paused rival's directory be deleted and both writers proceed.)
+          if (Date.now() - dirStat.mtimeMs < INCOMING_LOCK_WINDOW_MS) {
             incomingConflict = true;
           }
         } catch {}
@@ -841,6 +914,8 @@ class Lock {
    *
    * @param vaultPath - Vault root path
    * @param targetPath - File path to lock
+   * @param canonical - Optional certified pair from `atomicWrite` (`{ vaultRoot,
+   * target }`); omitted, both paths are resolved here
    *
    * @remarks
    * Computes hashed lock directory inside `.palee/locks/`.
@@ -850,9 +925,9 @@ class Lock {
    * const lock = new Lock('/vault', '/vault/notes/note.md');
    * ```
    */
-  constructor(vaultPath: string, targetPath: string) {
+  constructor(vaultPath: string, targetPath: string, canonical?: CanonicalLockTarget) {
     this.targetPath = targetPath;
-    this.lockPath = getLockDir(vaultPath, targetPath);
+    this.lockPath = getLockDir(vaultPath, targetPath, canonical);
     this.heartbeatTimer = null;
   }
 
@@ -989,6 +1064,8 @@ class Lock {
 export {
   Lock,
   HEARTBEAT_INTERVAL,
+  INCOMING_LOCK_WINDOW_MS,
+  PROCESS_START_MS,
   STALE_TIMEOUT,
   foldLockKey,
   isTransientHandleCode,

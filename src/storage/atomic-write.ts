@@ -12,9 +12,10 @@
  *    the destination's prior permission mode on the temp fd before rename (#318).
  * 6. Calls `fsyncSync` on the temp fd, flushing the file's data and metadata.
  * 7. Atomically renames temporary file over the destination file.
- * 8. Best-effort `fsyncSync` of the destination's containing directory, because on POSIX the
- *    rename is not durable until the directory entry is flushed; platforms that refuse a
- *    directory open or fsync (Windows raises `EPERM`/`EISDIR`) are ignored (#333).
+ * 8. Best-effort `fsyncSync` of the destination's containing directory on POSIX, because there
+ *    the rename is not durable until the directory entry is flushed; win32 has no such
+ *    primitive exposed and its `fsync` on a directory always raises `EPERM`, so the attempt
+ *    is skipped there rather than paid for (#333, WS7-008).
  * 9. Handles Windows filesystem locking (`EPERM`/`EBUSY`) using exponential backoff with jitter.
  */
 
@@ -23,7 +24,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { computeFingerprint } from './frontmatter';
 import { Lock } from './lock';
-import { assertContainedInVault } from './containment';
+import { assertContainedInVault, resolveVaultRoot } from './containment';
 import { NodeError } from '../types';
 import { WINDOWS_RETRY_ATTEMPTS, windowsRetryDelay } from './retry-policy';
 
@@ -336,9 +337,10 @@ function assertUnchangedOnDisk(
  *    the destination's prior permission mode on the temp fd before rename (#318).
  * 5. Calls `fsyncSync` on the temp fd, flushing the file's data and metadata.
  * 6. Atomically renames temporary file over the destination file.
- * 7. Best-effort `fsyncSync` of the destination's containing directory, because on POSIX the
- *    rename is not durable until the directory entry is flushed; platforms that refuse a
- *    directory open or fsync (Windows raises `EPERM`/`EISDIR`) are ignored (#333).
+ * 7. Best-effort `fsyncSync` of the destination's containing directory on POSIX, because there
+ *    the rename is not durable until the directory entry is flushed; win32 raises `EPERM` on a
+ *    directory handle every time, so the attempt is platform-gated off rather than swallowed
+ *    (#333, WS7-008).
  * 8. Handles Windows filesystem locking (`EPERM`/`EBUSY`) using exponential backoff with jitter.
  *
  * Two of those steps exist because the rename swaps the destination inode and the
@@ -419,9 +421,24 @@ async function atomicWrite(
   // splitting one note across two names — and the fingerprint the caller verified
   // would belong to the file the write then ignored. A link that resolves *out* of
   // the vault is refused here, with the link left intact.
-  const resolvedTarget = assertContainedInVault(vaultPath, targetPath);
+  // The guard resolves the vault root on every call, and this function asks it
+  // three times: the destination here, the lock tree inside `Lock`, and the
+  // destination again immediately before the rename. Four to five
+  // `fs.realpathSync` calls on the *same root string* inside one write measured
+  // as the single largest per-write cost (#WS7-001), so the root is resolved
+  // once here and handed to each assertion. Every assertion still canonicalises
+  // its own destination and still compares it against this root with the one
+  // `isWithinVault` predicate — the memo removes repeated work, not a check.
+  const resolvedVault = resolveVaultRoot(vaultPath);
+  const resolvedTarget = assertContainedInVault(vaultPath, targetPath, resolvedVault);
 
-  const lock = new Lock(vaultPath, resolvedTarget);
+  // The lock needs the same two paths this function has just certified; handing
+  // them over stops `getLockDir` from resolving a root it was already given and
+  // a target that is canonical by construction.
+  const lock = new Lock(vaultPath, resolvedTarget, {
+    vaultRoot: resolvedVault,
+    target: resolvedTarget,
+  });
 
   let lockAcquired = false;
   try {
@@ -438,7 +455,10 @@ async function atomicWrite(
     // someone else's bytes. Failing now is what turns that lost update into a retryable
     // conflict. An uncontested first creation still succeeds — nothing raced it.
     if (options.expectExists === false) {
-      if (entryExists(resolvedTarget)) {
+      // `existsSync` is the cheap fast path; `entryExists` is the strict lstat
+      // check that also catches a dangling symlink (a directory entry that
+      // exists even though the path it names does not).
+      if (fs.existsSync(resolvedTarget) || entryExists(resolvedTarget)) {
         throw occConflict(`${resolvedTarget} was created by another process`);
       }
 
@@ -488,7 +508,12 @@ async function atomicWrite(
         // files, which is the split the resolve-once design exists to prevent, so a
         // destination that moved is a retryable conflict: the next call re-resolves,
         // locks the path it now resolves to, and re-reads that file's fingerprint.
-        if (assertContainedInVault(vaultPath, resolvedTarget) !== resolvedTarget) {
+        // The bound is re-asserted as the last step before the filesystem is
+        // touched, on every attempt, against the root resolved at entry: the
+        // destination is canonicalised afresh, so a component swapped for a link
+        // during the window is still seen, while the root — which no part of this
+        // operation can change — is not resolved again.
+        if (assertContainedInVault(vaultPath, resolvedTarget, fs.realpathSync(vaultPath)) !== resolvedTarget) {
           throw occConflict(`${resolvedTarget} resolves elsewhere after the lock was taken`);
         }
 
@@ -552,14 +577,23 @@ async function atomicWrite(
 
         // Durability of the rename itself (#333): on POSIX the directory entry is
         // only on physical storage once the containing directory is fsynced, even
-        // though the data fd above was. Best-effort — a platform that refuses to
-        // open a directory or fsync the handle (win32 raises `EPERM`/`EISDIR`) is
-        // no worse off than before the flush existed, and the write still succeeds.
+        // though the data fd above was. Best-effort on POSIX — a filesystem that
+        // refuses to open a directory or fsync the handle is no worse off than
+        // before the flush existed, and the write still succeeds.
+        //
+        // win32 never even attempts it (WS7-008): opening a directory there can
+        // succeed, but `fsyncSync` on the handle raises `EPERM` on every write, so
+        // the open + failing fsync + close were three syscalls that could never
+        // do anything. The durability guarantee this implements is POSIX-only
+        // either way — NTFS has no directory-entry flush primitive exposed here —
+        // so the platform gate states that instead of paying for the failure.
         // Same shape and idiom as `saveConfig` in `src/cli/config.ts`.
-        try {
-          const dirFd = fs.openSync(path.dirname(resolvedTarget), 'r');
-          try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
-        } catch {}
+        if (process.platform !== 'win32') {
+          try {
+            const dirFd = fs.openSync(path.dirname(resolvedTarget), 'r');
+            try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+          } catch {}
+        }
 
         break;
       } catch (e: unknown) {
