@@ -1,8 +1,8 @@
-# PALEE CLI — current-state architecture model
+# PALEE CLI — architecture model (v0.5.2 snapshot)
 
 **Route:** `architecture-visualization` → `system-modeler` (structure and boundaries) + `c4model` (view source).
-**Question this answers:** *what is this repo's architecture today, as the imports actually are rather than as the docs describe them?*
-**State:** current, Phase 1, `@kuldeep2822k/palee` v0.5.2. Modelled 2026-09-22.
+**Question this answers:** *what was this repo's architecture on 2026-09-22, as the imports were then rather than as the docs described them?*
+**State:** dated Phase-1 snapshot at `@kuldeep2822k/palee` **v0.5.2**, modelled 2026-09-22. This is **not** the current tree: the package is now v1.2.1, `src/application` and `src/ai` exist, and the module/edge counts below have moved. Use `docs/01-2` for the current map and treat this page as a labelled historical record.
 **Canonical diagram source:** [`palee-architecture.dsl`](palee-architecture.dsl) (Structurizr; four views). Dense dependency views: [`dependency-graph.dot`](dependency-graph.dot), [`layer-summary.dot`](layer-summary.dot), [`boundary-exceptions.dot`](boundary-exceptions.dot).
 **Confidence labels** follow the plugin evidence contract: **high** = code/config/authoritative doc, **medium** = several partial signals, **low** = inferred from naming or structure.
 
@@ -10,7 +10,7 @@
 
 ## One-paragraph answer
 
-PALEE is a **single short-lived Node.js process** that treats an Obsidian vault as its database. There is no server, no daemon, no queue, and — in Phase 1 — no network at all. Inside the process the code is arranged in five import-reachable layers: a `bin/palee.ts` composition root, a `src/cli` handler layer, a pure `src/engine`, an `src/storage` layer that owns all vault IO, and an `src/validation` rule engine, all sharing one `src/types.ts` contract that `src/index.ts` re-exports as the public library surface. The layering is genuinely clean: **0 forbidden-direction edges and 0 circular imports** across 60 modules and 216 internal edges. The interesting structure is not the layer diagram — it is that the two facades named in `AGENTS.md` (`src/engine/index.ts`, `src/validation/index.ts`) serve *only the npm package surface*, while the CLI deep-imports through them, and that the layer with the most files (`src/validation`, 26 modules) is absent from the heading that claims to enumerate the layers.
+PALEE is a **single short-lived Node.js process** that treats an Obsidian vault as its database. There is no server, no daemon, no queue, and — in Phase 1 — no network at all. Inside the process the code is arranged in five import-reachable layers: a `bin/palee.ts` composition root, a `src/cli` handler layer, a pure `src/engine`, an `src/storage` layer that owns all vault IO, and an `src/validation` rule engine, all sharing one `src/types.ts` contract that `src/index.ts` re-exports as the public library surface. **At the v0.5.2 snapshot** the layering recorded 0 forbidden-direction edges and 0 circular imports across 60 modules and 216 internal edges. The current tree is not that snapshot: it has 107 modules and 410 internal edges, plus `src/application` and `src/ai`, and exactly one value-import SCC — `src/storage/{containment,loader,vault-walker,wikilink}`. Use `docs/01-2` for the current map; this page records what the model saw on 2026-09-22.
 
 ## Reading order
 
@@ -76,11 +76,12 @@ Verified against the historical import graph (60 modules, 216 edges, snapshot da
 | `src/engine` → `src/storage` | Engine stays fs-free, so SM-2/mastery/DAG logic has no IO to mock or forget to mock |
 | `src/engine` → `src/cli`, `src/engine` → `src/validation` | No upward dependency out of the pure layer |
 | `src/storage` → `src/cli`, `→ src/engine`, `→ src/validation` | Storage is a leaf above `types`; nothing below depends on something above |
-| `src/validation` → `src/cli` | Rules stay reusable by tests and the library API |
 | any → `http`/`https`/`net`/`dns` | Phase-1 "no sockets, no DNS lookups" (`AGENTS.md:80`) holds mechanically |
-| circular imports | Tarjan SCC over all 60 modules found **no** component larger than one node |
+| circular imports | At the v0.5.2 snapshot, Tarjan over 60 modules found **no** component larger than one node. The current tree has one value-import SCC: `src/storage/{containment,loader,vault-walker,wikilink}` |
 
-Confidence: **high** (static scan of every `import`/`export…from`/`require` specifier in `src` and `bin`).
+The current tree also has one one-way `src/validation/format.ts → src/cli/display-safety.ts` edge; it is not a cycle. The old table listed `src/validation → src/cli` as absent, which is stale for the current tree.
+
+Confidence: **high** for the dated snapshot (static scan of every `import`/`export…from`/`require` specifier in `src` and `bin` at 2026-09-22); the current-tree numbers are a 2026-12-04 re-probe recorded in the audit.
 
 ## Where implementation diverges from the documented boundary
 

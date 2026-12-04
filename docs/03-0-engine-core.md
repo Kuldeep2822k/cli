@@ -68,15 +68,18 @@ flowchart TD
     subgraph CLI ["CLI Command Layer"]
         CmdReview["palee review"]
         CmdAssess["palee progress"]
-        CmdPlan["palee plan / next / roadmap"]
+        CmdPlan["palee plan"]
+        CmdNext["palee next"]
+        CmdRoadmap["palee roadmap"]
         CmdVal["palee validate"]
     end
 
-    TopicStore --> CLI
-    CmdReview --> ExpSM2
-    CmdAssess --> ExpMastery
-    CmdPlan --> ExpDep
-    CmdVal --> ExpDep
+    CLI --> TopicStore
+    CmdReview --> SM2_PROC
+    CmdAssess --> MAST_COMP
+    CmdPlan --> DEP_READY
+    CmdNext --> DEP_SAT
+    CmdRoadmap --> DEP_CYCLE
 
     ExpSM2 --> SM2_PROC
     ExpSM2 --> SM2_DATE
@@ -97,6 +100,8 @@ flowchart TD
     DEP_VAL -.-> DEP_CYCLE
     DEP_VAL -.-> DEP_EXT
 ```
+
+`palee validate` loads `src/cli/validate.ts`; that handler calls the `src/validation/` framework and imports `engine/mastery` directly. It does not import the `src/engine/index.ts` facade. The facade is the package surface for library consumers, while the CLI deep-imports the engine and subsystem modules it needs.
 
 ---
 

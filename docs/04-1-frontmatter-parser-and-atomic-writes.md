@@ -58,11 +58,11 @@ PALEE implements an Optimistic Concurrency Control (OCC) protocol to guard again
    - If the file exists, `atomicWrite` reads the current file content (`fs.readFileSync(targetPath, 'utf8')`) and computes `computeFingerprint(currentContent)`.
 2. **Conflict Abort**: If `currentFingerprint !== expectedFingerprint`, the target file has been modified externally since it was last read. `atomicWrite` aborts the operation and throws an error with `code = 'ECONFLICT'` (`OCC conflict: <targetPath> was modified by another process`).
 3. **Disk Safety Guarantee**: On conflict detection, the lock is cleanly released in the `finally` block, and the write operation terminates immediately without creating, writing to, or renaming temporary files over the target path. The file on disk remains completely untouched.
-4. **CLI Exit Code 4 Contract**: Concurrency errors are trapped across CLI command handlers (`src/cli/adopt.ts`, `src/cli/review.ts`, `src/cli/roadmap.ts`, `src/cli/session.ts`) using the `isConflictError(e)` utility:
+4. **CLI Exit Code Contract**: Concurrency and containment refusals are classified in one place, `exitCodeFor()` (`src/cli/exit-codes.ts`), rather than by an inline ternary in each handler:
    ```typescript
-   process.exitCode = isConflictError(e) ? 4 : 5;
+   process.exitCode = exitCodeFor(e);
    ```
-   An OCC mismatch or lock acquisition contention maps directly to exit code `4` (Concurrency / Conflict Error), allowing scripts and orchestrators to safely distinguish transient concurrent collisions from syntax errors (exit code 2), graph/cycle errors (exit code 3), or unhandled fatal exceptions (exit code 5).
+   `exitCodeFor` maps an `ECONFLICT` OCC/lock collision to exit `4`, an `ECONTAINMENT` refusal to exit `3`, provider errors by kind, and everything else to exit `5`. That keeps transient concurrent collisions distinguishable from syntax errors (exit `2`), graph/cycle and vault-integrity errors (exit `3`), and unhandled fatal exceptions (exit `5`).
 
 ### Atomic Replacement
 

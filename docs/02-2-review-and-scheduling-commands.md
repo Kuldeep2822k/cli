@@ -83,9 +83,9 @@ PALEE implements the standard 6-point SuperMemo recall grading scale [src/cli/re
 
 | Quality (`q`) | Recall Classification | Effect on SM-2 Interval | Effect on Ease Factor (`EF`) |
 | :---: | :--- | :--- | :--- |
-| **0** | **Complete Blackout** | Resets interval to `1` day, increments `lapses`. | Decreases `EF` substantially (-0.80). |
-| **1** | **Incorrect (Familiar)** | Resets interval to `1` day, increments `lapses`. | Decreases `EF` (-0.54). |
-| **2** | **Incorrect (Easily Recalled)** | Resets interval to `1` day, increments `lapses`. | Decreases `EF` slightly (-0.32). |
+| **0** | **Complete Blackout** | Resets interval to `1` day; increments `lapses` only if `repetition > 0`. | Decreases `EF` substantially (-0.80). |
+| **1** | **Incorrect (Familiar)** | Resets interval to `1` day; increments `lapses` only if `repetition > 0`. | Decreases `EF` (-0.54). |
+| **2** | **Incorrect (Easily Recalled)** | Resets interval to `1` day; increments `lapses` only if `repetition > 0`. | Decreases `EF` slightly (-0.32). |
 | **3** | **Correct (Serious Difficulty)** | Advances repetition count; interval multiplied by `EF`. | Decreases `EF` moderately (-0.14). |
 | **4** | **Correct (Hesitation)** | Advances repetition count; interval multiplied by `EF`. | Keeps `EF` approximately stable (0.00). |
 | **5** | **Perfect Recall** | Advances repetition count; interval multiplied by `EF`. | Increases `EF` by `+0.10`. |
@@ -110,7 +110,7 @@ When `palee review` executes [src/cli/review.ts](https://github.com/Kuldeep2822k
      - Repetition 2: `I(2) = 6` days
      - Repetition `n >= 3`: `I(n) = Math.min(MAX_INTERVAL_DAYS, Math.max(1, Math.round(I(n-1) * EF)))`
      - `MAX_INTERVAL_DAYS` is `36500` (100 years): the conventional SRS ceiling that stops the unbounded multiply from growing a schedule past `Date`'s own range (roughly 100 million days), where `due_at` would be written as `NaN-NaN-NaN` (#565).
-   - If `q < 3` (failed recall): resets interval to `1` day and increments `lapses`.
+   - If `q < 3` (failed recall): resets interval to `1` day; increments `lapses` only when `repetition > 0` (a first-ever failed review was never learned, so it does not count as a lapse).
 3. **Mastery & Pillar Score Sync**: Recomputes `topic_mastery` via the 4-pillar mastery formula. Pillar scores already on the note are normalized and written back unchanged; a pillar the note does not carry is **not written** (#300) — a review records the SM-2 outcome, never an assessment score the learner never gave, the same rule roadmap import (#191) and adopt (#277) follow via the shared `carriedPillarScores()` helper in [src/engine/mastery.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/mastery.ts).
 4. **Local Date Calculation**: Computes `due_at` by adding `interval_days` calendar days to current local date (`YYYY-MM-DD`).
 5. **OCC TOCTOU Race Elimination**: To eliminate Time-of-Check to Time-of-Use (TOCTOU) race windows between when the topic was initially loaded into memory and when the user finishes entering the review rating, `reviewCommand` re-reads the topic note from disk immediately prior to write:
