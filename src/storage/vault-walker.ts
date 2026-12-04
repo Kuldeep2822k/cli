@@ -273,22 +273,11 @@ function ensureVaultDirectory(vaultPath: string, targetPath: string): string {
   const absoluteTarget = path.isAbsolute(targetPath) ? path.resolve(targetPath) : path.resolve(resolvedVault, targetPath);
   const targetDir = path.extname(absoluteTarget) ? path.dirname(absoluteTarget) : absoluteTarget;
 
-  // Boundary check: ensure targetDir does not escape vault across relative or cross-drive paths
-  const relative = path.relative(resolvedVault, targetDir);
-  if (
-    path.isAbsolute(relative) ||
-    relative === '..' ||
-    relative.startsWith('..' + path.sep) ||
-    relative.startsWith('../') ||
-    relative.split(path.sep).includes('..')
-  ) {
-    throw new Error(`Path escapes vault boundary: ${targetPath}`);
-  }
-
-  // Pre-creation containment assertion (#335): canonicalise the path that is about to
-  // be made — existing prefix resolved, missing leaf re-attached — and refuse it here,
-  // before any `mkdirSync` runs. Creating first and checking the result afterwards
-  // left the out-of-vault directories on disk for a refusal that came too late.
+  // Canonicalise the whole destination through the shared guard. Its
+  // `canonicalExistingPrefix` resolves existing ancestors and re-attaches the
+  // missing tail, so `..`, cross-drive paths and a mid-path junction are all
+  // refused here (ECONTAINMENT, exit 3) instead of by a second lexical
+  // comparison that could disagree with it.
   const certified = assertContainedInVault(resolvedVault, targetDir);
 
   if (!fs.existsSync(certified)) {

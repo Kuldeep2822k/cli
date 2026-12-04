@@ -897,8 +897,10 @@ describe('File Locking', () => {
         (err: unknown) => {
           assert.strictEqual(
             (err as NodeError).code,
-            'EPERM',
-            'expected stale-recovery to surface EPERM after the retry budget'
+            process.platform === 'win32' ? 'ECONFLICT' : 'EPERM',
+            process.platform === 'win32'
+              ? 'expected the exhausted transient-handle budget to surface as a lock conflict (INV-09, exit 4)'
+              : 'POSIX has no transient-handle budget; EPERM stays the raw I/O error (exit 5)'
           );
           return true;
         }

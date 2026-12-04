@@ -23,8 +23,9 @@
  *   (its ancestor read stops at the live link and canonicalises it) — the delta these
  *   tests turn red on is the refusal surface, and they pin the ordering as an invariant
  *   so it cannot silently regress back to verify-after-create;
- * - the lexical traversal refusal (`Path escapes vault boundary`) is unchanged,
- *   because `palee roadmap` / `adopt` print it verbatim.
+ * - the traversal refusal now comes from the shared containment guard
+ *   (`ECONTAINMENT`, exit 3); CLI callers that print the message still see
+ *   `escapes the vault`, and no second lexical path can disagree with it.
  *
  * What this does NOT close, stated plainly: between the certification's last
  * `realpathSync` and the `mkdirSync` there is still a TOCTOU window, and it is not
@@ -225,20 +226,21 @@ describe('ensureVaultDirectory containment (#335)', () => {
     }
   });
 
-  test('the lexical traversal refusal keeps its own message', () => {
-    // `src/cli/roadmap.ts` and `src/cli/adopt.ts` print this message verbatim and
-    // several CLI tests regex on `escapes vault`; migrating to the shared guard must
-    // not swallow it into the containment family.
+  test('a traversal escape uses the shared containment refusal', () => {
+    // `roadmap` and `adopt` print the containment message, and every CLI test
+    // regexes on `escapes (the )?vault`; the shared guard keeps that surface
+    // while classifying the refusal as ECONTAINMENT (exit 3) instead of a plain
+    // Error (exit 5).
     const { vault } = makeFixture('traversal');
     assert.throws(
       () => ensureVaultDirectory(vault, '../outside/topic.md'),
-      /Path escapes vault boundary: \.\.\/outside\/topic\.md/
+      (err: unknown) => isContainmentError(err) && /refusing to write outside the vault.*outside/.test(String((err as Error).message))
     );
 
     const nested = makeFixture('traversal-nested');
     assert.throws(
       () => ensureVaultDirectory(nested.vault, '../../escaped.md'),
-      /Path escapes vault boundary/
+      (err: unknown) => isContainmentError(err) && /refusing to write outside the vault/.test(String((err as Error).message))
     );
   });
 

@@ -30,7 +30,7 @@ import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './front
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { relativeVaultPath } from './vault-walker';
-import { isWithinVault } from './wikilink';
+import { assertWithinDirectory, containmentError } from './containment';
 import { getSessionsDir } from './palee-dirs';
 import { readHotMemory } from './hot-index';
 import { CompletedSessionRecord } from '../types';
@@ -423,23 +423,19 @@ export function deleteSessionNote(
 ): boolean {
   const sessionsDir = getSessionsDir(vaultPath);
   const resolvedSessions = fs.realpathSync(sessionsDir);
-  let resolvedTarget: string;
-  if (fs.existsSync(targetPath)) {
-    resolvedTarget = fs.realpathSync(targetPath);
-  } else {
-    const parentDir = path.dirname(targetPath);
-    const resolvedParent = fs.existsSync(parentDir) ? fs.realpathSync(parentDir) : path.resolve(parentDir);
-    resolvedTarget = path.join(resolvedParent, path.basename(targetPath));
-  }
-
-  // Boundary check: ensure target is within .palee/sessions/. This is the storage
-  // layer's own predicate, so the unlink guard, `atomicWrite` and the lock key answer
-  // "is this the same note?" identically — a hand-rolled prefix test disagreed with
-  // them on Windows, where it refused a legitimately in-vault path whose spelling
-  // differs in case.
-  if (!isWithinVault(resolvedSessions, resolvedTarget)) {
-    throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
-  }
+  // The unlink's own boundary and canonicalisation live in the containment leaf,
+  // the same predicate `atomicWrite` and `getSessionsDir` use. A hand-rolled
+  // `isWithinVault` + plain `Error` here refused the same escape with exit 5.
+  // Resolve a cwd-relative target before the containment check: the guard
+  // resolves a relative target against the sessions root, which would turn
+  // `vault/.palee/sessions/S.md` into a nonexistent path under `.palee/sessions`
+  // and report a deletion that never happened. An absolute target is unchanged.
+  const absoluteTarget = path.resolve(targetPath);
+  const resolvedTarget = assertWithinDirectory(
+    resolvedSessions,
+    absoluteTarget,
+    'session file escapes .palee/sessions'
+  );
 
   // The unlink takes the target's lock: a concurrent `atomicWrite` on this same
   // file holds it across its temp-write and rename, and an unguarded unlink raced
@@ -479,8 +475,13 @@ export function deleteSessionNote(
         if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         return true; // Vanished while we waited: the goal state holds.
       }
-      if (reResolved !== resolvedTarget || !isWithinVault(fs.realpathSync(sessionsDir), reResolved)) {
-        throw new Error(`Security error: Cannot delete session file outside sessions directory: ${targetPath}`);
+      assertWithinDirectory(
+        fs.realpathSync(sessionsDir),
+        reResolved,
+        'session file escapes .palee/sessions'
+      );
+      if (reResolved !== resolvedTarget) {
+        throw containmentError('session file changed its canonical target while the lock was acquired');
       }
       // The lock serializes writers; the fingerprint protects a refresh that
       // finished before we acquired it, including changes to the note's identity.

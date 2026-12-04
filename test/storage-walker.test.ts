@@ -154,10 +154,10 @@ describe('Vault Walker', () => {
     assert.ok(createdDir.startsWith(realVault));
   });
 
-  test('ensureVaultDirectory throws error if path escapes vault boundary', () => {
+  test('ensureVaultDirectory refuses a path that escapes the vault boundary', () => {
     assert.throws(() => {
       ensureVaultDirectory(testVaultPath, '../outside/topic.md');
-    }, /Path escapes vault boundary/);
+    }, /refusing to write outside the vault.*outside/);
   });
 
   test('walkVault handles directories with leading double dots legitimately named ..custom', () => {
