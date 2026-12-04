@@ -8,6 +8,7 @@ import { MASTERY_THRESHOLD } from '../engine/mastery';
 import { normalizeDueDate, partitionDue } from '../application/due-topics';
 import { getNextTopics } from '../application/get-next-topics';
 import { summarizeMastery } from '../application/mastery-summary';
+import { dueAtIso, masteryFields } from './json-contract';
 
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
@@ -162,9 +163,9 @@ async function dashboardCommand(options: DashboardOptions = {}): Promise<void> {
         next_review: next ? {
           id: next.id,
           title: next.title,
-          mastery: next.mastery,
+          ...masteryFields(next.mastery),
           repetition: next.repetition,
-          due_at: next.dueAt ? next.dueAt.toISOString() : null,
+          due_at: dueAtIso(next.dueAt),
         } : null,
       }));
       return;

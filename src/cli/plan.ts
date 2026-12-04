@@ -13,6 +13,7 @@ import { MASTERY_THRESHOLD } from '../engine/mastery';
 import { compareDue, normalizeDueDate, partitionDue } from '../application/due-topics';
 import { findPrerequisiteBlocked } from '../application/get-next-topics';
 import { summarizeMastery } from '../application/mastery-summary';
+import { dueAtIso, masteryFields } from './json-contract';
 import { Difficulty, PlanOptions, TopicNode } from '../types';
 
 
@@ -177,7 +178,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
           id: t.palee_id,
           title: t.title,
           path: t.path,
-          due_at: t.due_at ? t.due_at.toISOString() : null,
+          due_at: dueAtIso(t.due_at),
           repetition: t.repetition,
           difficulty: t.difficulty,
         })),
@@ -185,7 +186,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
           id: t.palee_id,
           title: t.title,
           path: t.path,
-          topic_mastery: t.topic_mastery,
+          ...masteryFields(t.topic_mastery),
           difficulty: t.difficulty,
         })),
         quarantined_cycles: quarantinedCycles,

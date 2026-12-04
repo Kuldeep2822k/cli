@@ -33,7 +33,13 @@ const root = path.resolve(__dirname, '..');
  * layer above it) may import. The shared contract `types.ts` and the neutral
  * diagnostic renderer P3-12 relocated here.
  */
-const NEUTRAL_MODULES: readonly string[] = ['src/types', 'src/diagnostic-value'];
+const NEUTRAL_MODULES: readonly string[] = [
+  'src/types',
+  'src/diagnostic-value',
+  'src/scoring',
+  'src/calendar-day',
+  'src/utc-stamp',
+];
 
 /**
  * What the neutral diagnostic module itself may import: the *other* neutral

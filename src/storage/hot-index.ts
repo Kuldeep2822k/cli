@@ -27,6 +27,7 @@ import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
 import { getPaleeDir, getSessionsDir } from './palee-dirs';
 import { SUPPORTED_SCHEMA_VERSION } from '../engine/topic-id';
+import { formatLocalDateOnly } from '../calendar-day';
 import { HotMemoryData, ActiveSessionData, SessionRecord, NodeError } from '../types';
 
 /**
@@ -105,7 +106,7 @@ export function readHotMemory(vaultPath: string): HotMemoryRead {
   if (!frontmatter) {
     return { state: 'no-frontmatter', frontmatter: null, body };
   }
-  if (frontmatter.palee_schema !== 1) {
+  if (frontmatter.palee_schema !== SUPPORTED_SCHEMA_VERSION) {
     return { state: 'schema-invalid', frontmatter: frontmatter as Partial<HotMemoryData>, body };
   }
   return { state: 'ok', frontmatter: frontmatter as Partial<HotMemoryData>, body };
@@ -176,20 +177,15 @@ export function countWords(text: string): number {
  * @param date - Date to format
  * @returns Date string formatted as `YYYY-MM-DD` in local timezone
  * @remarks
- * Uses local-time getters (`getFullYear`, `getMonth`, `getDate`) intentionally,
- * as this formats display-oriented fields (`updated_at`) reflecting the user's calendar date.
- * Session IDs use UTC via `generateSessionId` for cross-timezone uniqueness.
+ * The implementation is `formatLocalDateOnly` from the shared calendar-day
+ * leaf module (WS4-012). This name stays exported for the storage barrel and
+ * existing deep importers; it is an alias, not a second formatter.
  * @example
  * ```typescript
  * const formatted = formatDateOnly(new Date('2026-08-30T10:00:00Z')); // "2026-08-30" (in UTC+0)
  * ```
  */
-export function formatDateOnly(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
+export const formatDateOnly = formatLocalDateOnly;
 
 /**
  * Writes or updates the active working memory file (`.palee/hot.md`).
@@ -221,7 +217,7 @@ export async function updateHotMemory(
   const truncatedBody = truncateWords(summaryBody, MAX_HOT_WORDS);
 
   const hotData: HotMemoryData = {
-    palee_schema: 1,
+    palee_schema: SUPPORTED_SCHEMA_VERSION,
     memory_id: 'H-active',
     last_session: lastSessionId,
     active_topic: activeTopicId,
@@ -264,14 +260,14 @@ export function readActiveSession(vaultPath: string): ActiveSessionData | null {
   const statePath = path.join(vaultPath, '.palee', 'active-session.md');
   try {
     const { frontmatter } = parseFrontmatter(fs.readFileSync(statePath, 'utf8'));
-    if (!frontmatter || frontmatter.palee_schema !== 1) return null;
+    if (!frontmatter || frontmatter.palee_schema !== SUPPORTED_SCHEMA_VERSION) return null;
     if (
       typeof frontmatter.session_id !== 'string' ||
       typeof frontmatter.topic_id !== 'string' ||
       typeof frontmatter.started_at !== 'string'
     ) return null;
     return {
-      palee_schema: 1,
+      palee_schema: SUPPORTED_SCHEMA_VERSION,
       session_id: frontmatter.session_id,
       topic_id: frontmatter.topic_id,
       started_at: frontmatter.started_at,
@@ -291,7 +287,7 @@ export async function writeActiveSession(
   const paleeDir = getPaleeDir(vaultPath);
   const statePath = path.join(paleeDir, 'active-session.md');
   const content = updateFrontmatter('# Active Session\n', {
-    palee_schema: 1,
+    palee_schema: SUPPORTED_SCHEMA_VERSION,
     session_id: session.session_id,
     topic_id: session.topic_id,
     started_at: session.started_at,
@@ -587,7 +583,7 @@ export async function regenerateIndex(vaultPath: string, scanned?: SessionScan):
   }
 
   const frontmatterObj: Record<string, unknown> = {
-    palee_schema: 1,
+    palee_schema: SUPPORTED_SCHEMA_VERSION,
     type: 'session_index',
     updated_at: formatDateOnly(new Date()),
   };

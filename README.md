@@ -289,6 +289,23 @@ PALEE uses standard exit codes to facilitate scripting:
 - `4`: Optimistic concurrency conflict during a file write or lock contention (the file was modified by another process, or a lock — vault or config — could not be taken)
 - `5`: Unexpected error (e.g., Node.js exception)
 
+## Library API
+
+The package also exposes a library entry point for scripts that work with a vault directly:
+
+```typescript
+import { loadTopics, computeTopicMastery, MASTERY_THRESHOLD } from '@kuldeep2822k/palee';
+
+const topics = loadTopics('/path/to/vault');
+const mastered = topics.filter((topic) => topic.topic_mastery >= MASTERY_THRESHOLD);
+```
+
+The root export is the supported surface and is pinned by a checked-in API report
+(`test/fixtures/public-api.golden.json`). Every historical `dist/src/**` deep import still
+resolves — with or without the `.js` extension — but deep paths are implementation details,
+not a compatibility promise. See the [Library API and JSON Contract](https://kuldeep2822k.github.io/cli/10-library-api)
+page for the full stability table.
+
 ## Machine-Readable Output
 
 Commands emit human-readable terminal output by default (even when piped). Pass `--json` or set `PALEE_JSON=1` to emit structured JSON for scripts and automated workflows (`--json` is declared on `config`, `next`, `plan`, `progress`, `validate`, `session` and `dashboard`; the remaining commands are human-only):
@@ -297,6 +314,15 @@ Commands emit human-readable terminal output by default (even when piped). Pass 
 palee plan --json | jq '.ready_to_learn[]'
 PALEE_JSON=1 palee next | jq -r '.next.path'
 ```
+
+Every machine-readable failure is one envelope on `stderr` — `{"status":"error","error":"…"}` —
+so a stdout parser cannot mistake a crash for a success document. Two documented exceptions:
+`palee validate --json` writes its `valid`/`errors[]` report to `stdout` and exits `3` instead of
+emitting the envelope, and Commander parse-time usage rejections (an unknown flag or missing
+argument) stay as text on `stderr` with exit `2`. Topic-level scores carry
+`mastery` (canonical) and `topic_mastery` (deprecated alias, kept until v2); `due_at` is an
+ISO 8601 timestamp or `null`, while a vault note may still spell it as `YYYY-MM-DD` because
+both forms are accepted on read.
 
 ## Windows Notes
 

@@ -1,6 +1,7 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
 import { sanitizeForDisplay } from './display-safety';
+import { dueAtIso, masteryFields } from './json-contract';
 import { exitCodeFor } from './exit-codes';
 /**
  * Next Command Handler
@@ -79,7 +80,7 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
           id: t.id,
           title: t.title,
           path: t.path,
-          mastery: t.mastery,
+          ...masteryFields(t.mastery),
           waiting_on: t.waiting_on,
         }));
         if (options.all) {
@@ -114,15 +115,15 @@ async function nextCommand(options: NextOptions = {}): Promise<void> {
         id: t.id,
         title: t.title,
         path: t.path,
-        due_at: t.dueAt ? t.dueAt.toISOString() : null,
-        mastery: t.mastery,
+        due_at: dueAtIso(t.dueAt),
+        ...masteryFields(t.mastery),
         repetition: t.repetition,
       }));
       const blocked = blockedTopics.map((t) => ({
         id: t.id,
         title: t.title,
         path: t.path,
-        mastery: t.mastery,
+        ...masteryFields(t.mastery),
         waiting_on: t.waiting_on,
       }));
 

@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **AI prompt templates** ([#642](https://github.com/Kuldeep2822k/cli/issues/642)): `src/ai/prompts.ts` holds the Socratic tutor and session-summary templates as plain data, one shared prompt-injection guard, and `wrapUntrusted`, which escapes fence markers found in learner material.
+- **A documented package surface**: `package.json` now has an `exports` map with one root entry and wildcard deep-import patterns, and the root barrel is pinned by a checked-in API report (`test/fixtures/public-api.golden.json`). Existing `dist/src/**` imports keep resolving. The contract is described in the new Library API page.
+
+### Changed
+
+- **One JSON contract**: every command-error diagnostic is `{status: "error", error, …}` on `stderr` (fatal exceptions included, no longer on `stdout`); `palee validate --json` keeps its `valid`/`errors[]` report on `stdout` and exits `3`, and Commander parse-time usage rejections stay text on `stderr` with exit `2`. A topic-level score is emitted as `mastery` with `topic_mastery` kept as a deprecated alias; and `due_at` is always an ISO 8601 string or `null` at the boundary, while both date-only and ISO spellings are accepted on read.
+- **One implementation per helper**: score normalization lives in `src/scoring.ts`, the local calendar formatter in `src/calendar-day.ts`, and the UTC id stamp in `src/utc-stamp.ts`; the loader, mastery engine, progress read model and the three id builders wrap them instead of carrying copies.
+
+### Fixed
+
+- **The invariant register has a status column**: every ID is implemented, deferred, or a known defect, and `test/invariants-register-status.test.ts` fails when an ID is unowned or a deferred clause is cited as coverage.
 
 ## [1.2.1] - 2026-12-01
 

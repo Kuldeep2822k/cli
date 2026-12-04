@@ -8,7 +8,7 @@
 import { program } from 'commander';
 import packageJson from '../package.json';
 import { ExitCode } from '../src/cli/exit-code-values';
-import { isJsonOutput } from '../src/cli/onboarding';
+import { errorEnvelope, isJsonOutput } from '../src/cli/onboarding';
 import { deriveProgramName } from '../src/cli/program-name';
 import { maybeNotifyUpdate } from '../src/cli/update-check';
 
@@ -327,7 +327,7 @@ function isFatalJsonMode(): boolean {
 let fatalReported = false;
 
 /**
- * Print one fatal diagnostic and set the documented unexpected-exception code.
+ * Print one fatal diagnostic on stderr and set the documented unexpected-exception code.
  *
  * @param error - The escaped rejection reason or uncaught exception
  * @returns Void
@@ -346,7 +346,7 @@ function reportFatal(error: unknown): void {
   fatalReported = true;
 
   // #320: exiting through `process.exit` discards writes still queued to a
-  // redirected stdout, so the JSON payload below could arrive truncated for
+  // redirected stream, so the JSON payload below could arrive truncated for
   // exactly the piped callers that read it. Setting the code before writing,
   // then returning, lets the event loop drain first - the same policy the
   // Commander branch below follows. It also keeps the exit code correct if the
@@ -355,11 +355,11 @@ function reportFatal(error: unknown): void {
 
   const message = error instanceof Error ? error.message : String(error);
   if (isFatalJsonMode()) {
-    console.log(JSON.stringify({
-      status: 'error',
-      code: ExitCode.Unexpected,
-      error: message,
-    }));
+    // Machine-readable failures all leave on stderr (WS4-007). The envelope is
+    // the same one handlers emit; `code` is included here because the fatal
+    // path owns it. A caller that parses stdout for success documents can no
+    // longer mistake a crash for one.
+    console.error(JSON.stringify(errorEnvelope(message, { code: ExitCode.Unexpected })));
   } else if (isDebugEnabled() && error instanceof Error && error.stack) {
     // The message is the user-facing diagnostic; the stack is a debugging
     // artifact that #338 reports being dumped on every fatal error.

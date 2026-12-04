@@ -56,7 +56,7 @@ When `palee session start` is executed:
   - `[S]ave`: Immediately finalizes and converts the draft into a confirmed session note (`S-*.md`), calculating true elapsed duration from its `started_at` timestamp, and unlinks the draft. The note is kept when that unlink is skipped (the draft's lock is held, or it changed during the save), so the recovery can be retried; a `session end` note that merely recorded the checkpoint is not reused, because it never held the draft's notes.
   - `[D]iscard`: Safely unlinks the orphaned draft checkpoint via `deleteSessionNote()`.
   - `[I]gnore`: Leaves the draft file untouched on disk.
-- **Interactive Recovery in JSON Mode**: with `--json` (or `PALEE_JSON=1`) the recovery banner and menu are written to `stderr`, so `stdout` still carries exactly one document. `drafts_pending` is only the non-interactive arm; an interactive run that resolves its drafts then resolves its topic like any other start — it finishes with `started`, or refuses with one `{error}` document at exit `2` when no topic resolves (#546).
+- **Interactive Recovery in JSON Mode**: with `--json` (or `PALEE_JSON=1`) the recovery banner and menu are written to `stderr`, so `stdout` still carries exactly one document. `drafts_pending` is only the non-interactive arm; an interactive run that resolves its drafts then resolves its topic like any other start — it finishes with `started`, or refuses with one `{status: "error", error}` document at exit `2` when no topic resolves (#546).
 - **Interactive Mode at End of Input or Skipped Retirement**: If stdin closes before every draft has been answered (a piped or scripted run, or `Ctrl+D` at the prompt), the menu ends instead of re-prompting a dead stream. Likewise, if a `discard` or `save` leaves a draft on disk because its target lock is held or because the draft's content changed before `save` could retire it (a fingerprint mismatch, which still preserves the updated draft), the draft stays unresolved, no session starts, and the run exits with code `2` naming the unresolved checkpoints and reason.
 
 ```mermaid
@@ -101,7 +101,7 @@ palee session start --interactive
 
 # Query session start status as structured JSON
 # (emits drafts_pending on unconfirmed checkpoints, otherwise status: started;
-# a start with no resolvable topic emits one {error} document on stderr at exit 2)
+# a start with no resolvable topic emits one {status, error} document on stderr at exit 2)
 palee session start --json
 ```
 
@@ -167,7 +167,7 @@ The following table lists all supported arguments and options for `palee session
 | `<action>` | `string` | **Required** | Session action to perform: `start`, `draft`, `end`, or `list`. | `palee session start` |
 | `-i, --interactive` | `boolean` | `false` | Enable interactive prompt mode for draft recovery during `palee session start`. | `palee session start -i` |
 | `--topic <query>` | `string` | `undefined` | Target topic, resolved against the vault like `review`'s argument: an exact `palee_id`, or a unique ID/title substring. Overrides the `active_topic` defined in `.palee/hot.md`; `(none)` selects no topic. | `palee session end --topic "T-01"` |
-| `--json` | `boolean` | `false` | Output results as structured JSON. Every action answers exactly one document on stdout — `start` → `status: "started"`, `draft` → `"drafted"`, `end` → `"recorded"` or `"already_recorded"`, `list` → `{confirmed, drafts, total_confirmed, total_drafts}`, and unconfirmed checkpoints on `start` → `"drafts_pending"` — while refusals put `{error}` on `stderr` at exit `2`. Per-line notices and warnings are fields inside the document (`consumed_drafts`, `warnings`), never prose above it, so `2>&1` stays parseable. | `palee session start --json` |
+| `--json` | `boolean` | `false` | Output results as structured JSON. Every action answers exactly one document on stdout — `start` → `status: "started"`, `draft` → `"drafted"`, `end` → `"recorded"` or `"already_recorded"`, `list` → `{confirmed, drafts, total_confirmed, total_drafts}`, and unconfirmed checkpoints on `start` → `"drafts_pending"` — while refusals put `{status: "error", error}` on `stderr` at exit `2`. Per-line notices and warnings are fields inside the document (`consumed_drafts`, `warnings`), never prose above it, so `2>&1` stays parseable. | `palee session start --json` |
 
 ---
 

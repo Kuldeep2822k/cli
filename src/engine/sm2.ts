@@ -12,6 +12,9 @@ import { Review } from '../types';
 // The neutral diagnostic module below both layers (P3-12): the engine must
 // not import the validation layer while validation rules import the engine.
 import { formatDiagnosticValue } from '../diagnostic-value';
+// The one local-calendar formatter lives in a leaf module so storage can
+// share it without importing the engine (WS4-012).
+import { formatLocalDateOnly } from '../calendar-day';
 
 /**
  * Ceiling on a computed `interval_days`, in days (100 years).
@@ -228,27 +231,6 @@ function processReview(
     lapses: newLapses,
     last_quality: quality,
   };
-}
-
-/**
- * Formats a JavaScript Date object into a local date-only string (`YYYY-MM-DD`).
- *
- * @param date - Date to format
- * @returns Formatted date string (e.g. `'2026-08-24'`)
- *
- * @remarks
- * Zero-pads single digit calendar months and days.
- *
- * @example
- * ```typescript
- * const formatted = formatLocalDateOnly(new Date('2026-08-24T12:00:00Z'));
- * ```
- */
-function formatLocalDateOnly(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
 }
 
 /**

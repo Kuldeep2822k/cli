@@ -91,7 +91,7 @@ describe('Reading-command runtime errors keep the machine-readable contract (#32
   });
 
   /** stderr must be exactly one JSON object; a text line fails the parse. */
-  function parsedStderr(): { error: string } {
+  function parsedStderr(): { status: string; error: string } {
     const raw = loggedErr.join('\n').trim();
     assert.ok(raw, 'expected the failure to be reported on stderr');
     assert.match(
@@ -99,7 +99,7 @@ describe('Reading-command runtime errors keep the machine-readable contract (#32
       /^\{.*\}$/s,
       `stderr must be a JSON object in machine mode, got: ${raw}`
     );
-    return JSON.parse(raw) as { error: string };
+    return JSON.parse(raw) as { status: string; error: string };
   }
 
   for (const { name, handler } of READING_COMMANDS) {
@@ -112,9 +112,10 @@ describe('Reading-command runtime errors keep the machine-readable contract (#32
       assert.match(payload.error, /EISDIR/, `the caught message is reported verbatim: ${payload.error}`);
       assert.deepStrictEqual(
         Object.keys(payload),
-        ['error'],
-        'the runtime payload carries the same single key the exit-2 path emits'
+        ['status', 'error'],
+        'the runtime payload carries the canonical envelope the exit-2 path emits'
       );
+      assert.strictEqual(payload.status, 'error');
       assert.strictEqual(loggedOut.length, 0, 'an error payload never rides on stdout');
       assert.strictEqual(process.exitCode, 5, 'exit code 5 is unchanged by the formatting fix');
     });

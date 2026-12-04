@@ -128,7 +128,7 @@ Aggregates all active topics across the vault [src/cli/progress.ts](https://gith
 
 #### 2. Topic-Specific Mode (`--topic <id>`)
 Surfaces comprehensive SRS metadata for an individual topic note:
-- `topic_mastery` percentage
+- `mastery` percentage, with `topic_mastery` as the deprecated alias
 - `difficulty` tier
 - `repetition` count and `lapses` count
 - `assessed_at` and `last_reviewed_at` timestamps
@@ -412,7 +412,7 @@ $ PALEE_JSON=1 palee dashboard | jq .reviews_due
 When an error occurs (such as an unconfigured vault or a missing topic query in `--topic`), PALEE emits a structured error JSON object on `stderr` and exits with code `2`:
 
 ```json
-{"error": "Topic not found: NonExistentTopic"}
+{"status": "error", "error": "Topic not found: NonExistentTopic"}
 ```
 
 ---

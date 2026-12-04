@@ -255,6 +255,26 @@ depends_on:
       assert.ok(data.next);
       assert.strictEqual(data.next.id, 'T-topic-1');
       assert.strictEqual(data.next.mastery, 0.8);
+      assert.strictEqual(data.next.topic_mastery, 0.8, 'topic_mastery is the deprecated alias of mastery');
+      assert.match(data.next.due_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 'due_at is one ISO boundary type');
+    });
+
+    test('an ISO-timestamp due_at is accepted on read and emitted as the one boundary type', async () => {
+      // The storage contract prefers date-only, but a v1.x vault or a hand-edit
+      // may carry a full ISO timestamp. The read path accepts both, and the
+      // JSON boundary still emits exactly one shape.
+      fs.writeFileSync(
+        path.join(tmpDir, 'iso-due.md'),
+        `---\npalee_schema: 1\npalee_id: T-iso-due\ntitle: ISO Due\ndifficulty: beginner\ntopic_mastery: 0\nrepetition: 1\nlapses: 0\ndue_at: 2020-01-01T12:34:56.000Z\ndepends_on: []\n---\n# ISO\n`,
+        'utf8',
+      );
+
+      await nextCommand({ all: true, json: true });
+      const data = getLastParsedJson();
+      const due = (data.due_topics as { id: string; due_at: string }[])
+        .find((topic) => topic.id === 'T-iso-due');
+      assert.ok(due, 'the ISO-dated topic must be actionable');
+      assert.strictEqual(due.due_at, '2020-01-01T12:34:56.000Z');
     });
 
     test('next --all --json outputs all due topics array', async () => {
@@ -278,6 +298,8 @@ depends_on:
       assert.strictEqual(data.ready_to_learn.length, 1);
       assert.strictEqual(data.ready_to_learn[0].id, 'T-topic-2');
       assert.strictEqual(data.ready_to_learn[0].difficulty, 'advanced');
+      assert.strictEqual(data.ready_to_learn[0].mastery, 0.2, 'mastery is the canonical key');
+      assert.strictEqual(data.ready_to_learn[0].topic_mastery, 0.2, 'topic_mastery stays as the deprecated alias');
     });
 
     test('progress --json outputs aggregate progress statistics', async () => {
@@ -302,6 +324,7 @@ depends_on:
       assert.strictEqual(data.id, 'T-topic-1');
       assert.strictEqual(data.title, 'Introduction to Rust');
       assert.strictEqual(data.mastery, 0.8);
+      assert.strictEqual(data.topic_mastery, 0.8, 'topic_mastery is the deprecated alias of mastery');
       assert.strictEqual(data.difficulty, 'beginner');
       assert.strictEqual(data.repetition, 3);
     });
@@ -352,6 +375,9 @@ depends_on: []
       assert.strictEqual(data.reviews_due, 1);
       assert.strictEqual(data.by_difficulty.beginner.mastered, 1);
       assert.strictEqual(data.next_review.id, 'T-topic-1');
+      assert.strictEqual(data.next_review.mastery, 0.8);
+      assert.strictEqual(data.next_review.topic_mastery, 0.8);
+      assert.match(data.next_review.due_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     });
 
     test('validate --json on valid vault returns valid=true', async () => {
@@ -932,7 +958,8 @@ depends_on: []
       await configCommand('set-api-key', 'sk-must-not-appear', { json: true });
       assert.strictEqual(process.exitCode, 2);
       const data = getLastParsedJsonError();
-      assert.strictEqual(Object.keys(data).join(','), 'error,remedy', 'the two-line refusal travels as one object');
+      assert.strictEqual(Object.keys(data).join(','), 'status,error,remedy', 'the two-line refusal is one canonical envelope');
+      assert.strictEqual(data.status, 'error');
       const spoken = loggedErrors.join('\n') + loggedOutputs.join('\n');
       assert.ok(!spoken.includes('sk-must-not-appear'), 'a credential must never reach output');
       assert.strictEqual(loadConfig().apiKey, undefined, 'and nothing was stored');

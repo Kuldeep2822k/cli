@@ -9,6 +9,15 @@
  * - **Feynman Technique Articulation** (40% weight - double weighted)
  */
 
+import { normalizeScore } from '../scoring';
+
+/**
+ * Re-exported from the leaf scoring module so the engine barrel, the CLI and
+ * existing deep importers keep the same name (WS4-008). The implementation is
+ * shared with the storage loader — never copy it back into this file.
+ */
+export { normalizeScore };
+
 /**
  * Mastery Threshold (70% / 0.70)
  *
@@ -30,44 +39,6 @@ export interface AssessmentPillars {
   debug?: number | null;
   /** Feynman articulation score (0.0 - 1.0) */
   feynman?: number | null;
-}
-
-/**
- * Normalizes a score or mastery value by clamping between `0.0` and `1.0` and rounding to 4 decimal places.
- *
- * @remarks
- * - Coerces finite numeric strings.
- * - Clamps negative values to `0.0` and values greater than `1.0` to `1.0`.
- * - Safely returns `0.0` for `NaN`, `null`, `undefined`, non-numeric strings, or non-finite values.
- *
- * @param val - Raw score input
- * @returns Normalized score floating-point value clamped to `[0.0, 1.0]` with 4 decimal precision
- *
- * @example
- * ```typescript
- * normalizeScore(0.85432); // 0.8543
- * normalizeScore('0.9');    // 0.9
- * normalizeScore(-0.5);     // 0
- * normalizeScore('invalid');// 0
- * ```
- */
-export function normalizeScore(val: unknown): number {
-  if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return 0;
-    const clamped = Math.max(0, Math.min(1, val));
-    return Math.round(clamped * 10000) / 10000;
-  }
-  if (typeof val === 'string') {
-    const trimmed = val.trim();
-    if (trimmed) {
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) {
-        const clamped = Math.max(0, Math.min(1, parsed));
-        return Math.round(clamped * 10000) / 10000;
-      }
-    }
-  }
-  return 0;
 }
 
 /** The four assessment pillar frontmatter keys, in the order `adopt.ts` writes them (INV-21). */
@@ -142,7 +113,8 @@ export function computeTopicMastery(
   const weightedSum = c + p + d + 2 * f;
   const rawMastery = weightedSum / 5;
 
-  return Math.round(rawMastery * 10000) / 10000;
+  // One clamp/round implementation across every caller (WS4-008).
+  return normalizeScore(rawMastery);
 }
 
 /**

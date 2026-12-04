@@ -125,7 +125,7 @@ export interface ProviderOptions {
 }
 
 /** No request waits forever, and a local model on a loaded laptop is not a fast API. */
-export const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
 
 /** The environment variable that supplies the credential without touching disk. */
 export const API_KEY_ENV = 'PALEE_API_KEY';
