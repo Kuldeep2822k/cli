@@ -150,6 +150,10 @@ describe('Wikilink Resolution (Issue #73, INV-48)', () => {
         (err: unknown) => {
           assert.ok(err instanceof UnresolvedWikilinkError);
           assert.strictEqual((err as UnresolvedWikilinkError).link, 'no-such-note');
+          // A plain miss keeps the original wording — the target really has no
+          // matching note — and must not claim the target was uninspectable.
+          assert.match((err as UnresolvedWikilinkError).message, /no matching note in the vault/);
+          assert.doesNotMatch((err as UnresolvedWikilinkError).message, /could not be inspected/);
           return true;
         }
       );
@@ -335,6 +339,79 @@ describe('Wikilink Resolution (Issue #73, INV-48)', () => {
         );
       } finally {
         fs.rmSync(namesakeDir, { recursive: true, force: true });
+      }
+    });
+
+    it('treats a target the probe reports gone as absent, not as a raw ENOENT (#548 A26)', () => {
+      // The resolver asked `existsSync(p) && statSync(p).isFile()`: two syscalls
+      // with a window between them. An asset deleted inside that window escaped
+      // as the node error from `statSync` instead of the class every caller
+      // handles, so a roadmap line surfaced "Error: ENOENT: ..." rather than an
+      // unresolvable-link finding. Absence must be an answer.
+      const namesakeDir = path.join(vaultPath, 'other');
+      const namesake = path.join(namesakeDir, 'diagram.png.md');
+      fs.mkdirSync(namesakeDir, { recursive: true });
+      fs.writeFileSync(namesake, '# Unrelated note\n');
+
+      const originalStatSync = fs.statSync;
+      const assetSuffix = path.join('assets', 'diagram.png');
+      (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+        if (typeof p === 'string' && p.endsWith(assetSuffix)) {
+          const enoent = new Error(`ENOENT: no such file or directory, stat '${p}'`) as NodeJS.ErrnoException;
+          enoent.code = 'ENOENT';
+          throw enoent;
+        }
+        return (originalStatSync as (...a: unknown[]) => unknown)(p, ...rest);
+      }) as typeof fs.statSync;
+
+      try {
+        const index = buildVaultNoteIndex(vaultPath);
+        assert.ok(fs.existsSync(path.join(vaultPath, assetSuffix)), 'precondition: the asset is on disk');
+        // With the probe answering "absent", `assets/diagram.png` is just a
+        // missing exact target, so resolution continues to the basename hit.
+        assert.deepStrictEqual(
+          resolveWikilinkTarget(vaultPath, link('[[assets/diagram.png]]'), index).relativePath,
+          'other/diagram.png.md'
+        );
+      } finally {
+        (fs as { statSync: typeof fs.statSync }).statSync = originalStatSync;
+        fs.rmSync(namesakeDir, { recursive: true, force: true });
+      }
+    });
+
+    it('refuses a target whose probe fails for any reason other than absence (#548 A26)', () => {
+      // The other half of a single-syscall probe: an entry this resolver cannot
+      // inspect must never be treated as a usable note, because falling through
+      // would hand the target to the basename lookup and resolve a namesake the
+      // user never named.
+      const originalStatSync = fs.statSync;
+      const assetSuffix = path.join('assets', 'diagram.png');
+      (fs as { statSync: typeof fs.statSync }).statSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+        if (typeof p === 'string' && p.endsWith(assetSuffix)) {
+          const eacces = new Error(`EACCES: permission denied, stat '${p}'`) as NodeJS.ErrnoException;
+          eacces.code = 'EACCES';
+          throw eacces;
+        }
+        return (originalStatSync as (...a: unknown[]) => unknown)(p, ...rest);
+      }) as typeof fs.statSync;
+
+      try {
+        const index = buildVaultNoteIndex(vaultPath);
+        assert.throws(
+          () => resolveWikilinkTarget(vaultPath, link('[[assets/diagram.png]]'), index),
+          (err: unknown) => {
+            assert.ok(err instanceof UnresolvedWikilinkError);
+            assert.strictEqual((err as UnresolvedWikilinkError).link, 'assets/diagram.png');
+            // The target exists but cannot be inspected: saying it has "no
+            // matching note in the vault" would be false.
+            assert.match((err as UnresolvedWikilinkError).message, /could not be inspected/);
+            assert.doesNotMatch((err as UnresolvedWikilinkError).message, /no matching note in the vault/);
+            return true;
+          },
+          'an uninspectable target must fail closed instead of hijacking a namesake'
+        );
+      } finally {
+        (fs as { statSync: typeof fs.statSync }).statSync = originalStatSync;
       }
     });
 

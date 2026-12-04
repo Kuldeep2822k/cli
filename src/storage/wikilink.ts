@@ -63,9 +63,14 @@ export class UnresolvedWikilinkError extends Error {
   /** The link target as written (anchor/`.md` already stripped) */
   readonly link: string;
 
-  /** @param link - The link target as written (anchor/`.md` already stripped) */
-  constructor(link: string) {
-    super(`Unresolved wikilink [[${link}]]: no matching note in the vault`);
+  /**
+   * @param link - The link target as written (anchor/`.md` already stripped)
+   * @param reason - Why the link did not resolve, appended to the message.
+   * Defaults to the ordinary miss so every caller that passes only `link`
+   * keeps exactly the message it has always produced.
+   */
+  constructor(link: string, reason: string = 'no matching note in the vault') {
+    super(`Unresolved wikilink [[${link}]]: ${reason}`);
     this.name = 'UnresolvedWikilinkError';
     this.link = link;
   }
@@ -194,6 +199,42 @@ export function canonicalizeVaultRoot(vaultPath: string): CanonicalVaultRoot {
 }
 
 /**
+ * Whether a regular file sits at `absolute` — the resolver's "is this target a
+ * note file?" question, asked in one syscall.
+ *
+ * @param absolute - Absolute path to probe, already contained by the vault
+ * @param target - The link target as written, carried into the refusal
+ * @returns `true` only when `absolute` is an existing regular file
+ * @throws {UnresolvedWikilinkError} When the probe fails for any reason other
+ * than absence; the refusal says the target could not be inspected, because
+ * claiming it does not exist would be false
+ *
+ * @remarks
+ * This replaces the two `existsSync(p) && statSync(p).isFile()` sites, which
+ * were two syscalls with a window between them: a note deleted in that window
+ * made `statSync` throw a raw `ENOENT` out of the resolver instead of the
+ * {@link UnresolvedWikilinkError} every caller handles (#548 A26).
+ *
+ * Absence is an answer: `false`, so the target keeps falling through the
+ * resolution order exactly as it did when the file was never there. Every other
+ * failure is a refusal, not a fall-through — an entry this resolver cannot
+ * inspect must never be treated as a usable note, because falling through would
+ * hand the target to the basename lookup and resolve a note the user never
+ * named.
+ */
+function isRegularFile(absolute: string, target: string): boolean {
+  try {
+    return fs.statSync(absolute).isFile();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return false;
+    }
+    throw new UnresolvedWikilinkError(target, 'the target could not be inspected');
+  }
+}
+
+/**
  * Resolves one parsed wikilink to a vault note.
  *
  * @param vaultPath - Absolute path to the vault root
@@ -281,7 +322,7 @@ export function resolveWikilinkTarget(
     throw new UnresolvedWikilinkError(target);
   }
 
-  if (fs.existsSync(absoluteCandidate) && fs.statSync(absoluteCandidate).isFile()) {
+  if (isRegularFile(absoluteCandidate, target)) {
     const canonical = withWalkedCasing(fs.realpathSync(absoluteCandidate), index);
     // Re-checked on the canonical path: a symlink can point back out of the
     // vault, or into an invisible namespace, even when its lexical form is clean.
@@ -300,7 +341,7 @@ export function resolveWikilinkTarget(
   // unrelated in-vault note the user never named — the same hijack class the
   // guards above close for escaping and invisible paths.
   const bareAbsolute = path.resolve(resolvedVault, target);
-  if (fs.existsSync(bareAbsolute) && fs.statSync(bareAbsolute).isFile()) {
+  if (isRegularFile(bareAbsolute, target)) {
     // The target as written names a real file that is not a Markdown note
     // (`[[assets/diagram.png]]`). A basename namesake such as
     // `other/diagram.png.md` is a different file; resolving it would rewrite
