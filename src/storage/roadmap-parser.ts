@@ -10,7 +10,7 @@
  *    each `## Track` section's ordered `[[...]]` items form one dependency chain
  */
 
-import yaml from 'yaml';
+import { yamlRuntime } from './yaml-runtime';
 import { normalizeDependencies } from './dependencies';
 import { parseFrontmatter } from './frontmatter';
 import { extractWikilinks, stripFencedCodeBlocks, type ParsedWikilink } from '../engine/auto-chain';
@@ -197,7 +197,7 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
     const codeBlockContent = match[1];
     if (codeBlockContent === undefined) continue;
     try {
-      const parsed = yaml.parse(codeBlockContent);
+      const parsed = yamlRuntime().parse(codeBlockContent);
       if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topics)) {
         const normalized = normalizeRoadmap(parsed.topics);
         if ('error' in normalized) {
@@ -216,7 +216,7 @@ export function parseRoadmapContent(rawContent: string, filePath?: string): Pars
 
   // 3. Try Pure YAML parsing
   try {
-    const parsed = yaml.parse(rawContent);
+    const parsed = yamlRuntime().parse(rawContent);
     if (parsed && typeof parsed === 'object' && Array.isArray(parsed.topics)) {
       const normalized = normalizeRoadmap(parsed.topics);
       if ('error' in normalized) {

@@ -567,6 +567,10 @@ export function loadTopics(
     const injected = contents?.get(filePath);
     let content: string;
     let fromSnapshot = false;
+    // The stat the read-cap guard needs is the one the cache entry needs too
+    // (WS6-002): one stat per note, not two. Only the disk-read branch has it —
+    // snapshot bytes are never cached, so they never need it.
+    let measuredStat: { mtimeMs: number; size: number } | undefined;
     if (injected !== undefined) {
       content = injected;
       fromSnapshot = true;
@@ -591,9 +595,11 @@ export function loadTopics(
         // The scan path reports the same decline as a per-file diagnostic;
         // here the file simply is not a topic, exactly as an unreadable one is
         // not, so the skip is silent by design.
-        if (fs.statSync(filePath).size > MAX_NOTE_SOURCE_BYTES) {
+        const stats = fs.statSync(filePath);
+        if (stats.size > MAX_NOTE_SOURCE_BYTES) {
           continue;
         }
+        measuredStat = stats;
         content = fs.readFileSync(filePath, 'utf8');
       } catch {
         continue; // Transient error or file deleted/locked by concurrent writer - skip gracefully
@@ -618,7 +624,7 @@ export function loadTopics(
       // Record the verdict for the next scan. Snapshot bytes are excluded for
       // the same reason topics are: they are not what the disk holds.
       if (!fromSnapshot) {
-        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content));
+        nonTopicCache.set(filePath, NON_TOPIC, computeFingerprint(content), measuredStat, false);
       }
       continue;
     }
@@ -633,7 +639,7 @@ export function loadTopics(
     // and P3-07: it is never fingerprinted either, because the hash only
     // feeds the cache entry the snapshot branch skips.
     if (!fromSnapshot) {
-      cache.set(filePath, topic, computeFingerprint(content));
+      cache.set(filePath, topic, computeFingerprint(content), measuredStat);
     }
     topics.push(topic);
   }

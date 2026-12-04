@@ -23,14 +23,29 @@ const UNSETTLED_HORIZON = 2000;
 
 /**
  * Default maximum number of entries retained in a {@link FileCache} before
- * least-recently-verified eviction kicks in.
+ * least-recently-used eviction kicks in.
  *
  * @remarks
  * Bounds memory growth when scanning large vaults. When the cache exceeds this
- * cap, the entry with the oldest `lastVerified` timestamp (the least recently
- * read or written) is evicted first (LRU).
+ * cap, the least recently read or written entry — tracked by the map's own
+ * insertion order — is evicted first.
  */
 const MAX_CACHE_ENTRIES = 2000;
+
+/**
+ * The two stat values a {@link FileCache} entry needs to validate itself.
+ *
+ * @remarks
+ * A caller that has just stat'ed the file passes this in so the cache does not
+ * stat it a second time (WS6-002); `fs.Stats` satisfies it structurally.
+ */
+interface FileStatSnapshot {
+  /** Modification time (epoch ms) of the bytes that were read */
+  readonly mtimeMs: number;
+  /** File size in bytes at that moment */
+  readonly size: number;
+}
+
 
 /**
  * Generic in-memory file cache keyed by filesystem path.
@@ -60,7 +75,7 @@ class FileCache<T = unknown> {
    * Initializes a new empty FileCache.
    *
    * @param maxEntries - Maximum number of entries to retain before
-   *   least-recently-verified (LRU) eviction. Defaults to {@link MAX_CACHE_ENTRIES}.
+   *   least-recently-used (LRU) eviction. Defaults to {@link MAX_CACHE_ENTRIES}.
    *
    * @remarks
    * Creates an internal `Map` instance to hold path-to-entry associations.
@@ -85,8 +100,8 @@ class FileCache<T = unknown> {
    * Evaluates cache freshness deterministically:
    * 1. If entry not in map, returns `null`.
    * 2. Checks `fs.statSync(filePath)`. If size does not match, entry is deleted and returns `null`.
-   * 3. If within 2,000ms unsettled horizon, recomputes SHA-256 hash. If hash matches, refreshes `lastVerified` and returns data; otherwise evicts entry and returns `null`.
-   * 4. If outside unsettled horizon and `mtime` matches, refreshes `lastVerified` and returns data.
+   * 3. If within 2,000ms unsettled horizon, recomputes SHA-256 hash. If hash matches, refreshes the entry's recency and returns data; otherwise evicts entry and returns `null`.
+   * 4. If outside unsettled horizon and `mtime` matches, refreshes the entry's recency and returns data.
    * 5. If `mtime` differs, recomputes hash to confirm content equivalence before updating timestamp or evicting.
    * 6. On any filesystem error (e.g. `ENOENT` / deletion), evicts entry and returns `null`.
    *
@@ -113,9 +128,10 @@ class FileCache<T = unknown> {
         return null;
       }
 
-      // Within unsettled horizon - recompute fingerprint
+      // Within unsettled horizon — or a measured snapshot still awaiting its
+      // first fingerprint check — recompute fingerprint.
       const now = Date.now();
-      if ((now - mtime) < UNSETTLED_HORIZON) {
+      if (entry.verifyOnce === true || (now - mtime) < UNSETTLED_HORIZON) {
         const content = fs.readFileSync(filePath, 'utf8');
         const fingerprint = computeFingerprint(content);
 
@@ -127,6 +143,8 @@ class FileCache<T = unknown> {
         // Fingerprint matches - update cache
         entry.mtime = mtime;
         entry.lastVerified = now;
+        entry.verifyOnce = false;
+        this.touch(filePath, entry);
         return entry.data;
       }
 
@@ -147,6 +165,7 @@ class FileCache<T = unknown> {
         }
 
         entry.lastVerified = now;
+        this.touch(filePath, entry);
         return entry.data;
       }
 
@@ -162,6 +181,7 @@ class FileCache<T = unknown> {
       // Fingerprint matches - update mtime
       entry.mtime = mtime;
       entry.lastVerified = now;
+      this.touch(filePath, entry);
       return entry.data;
 
     } catch {
@@ -177,10 +197,18 @@ class FileCache<T = unknown> {
    * @param filePath - Absolute path to cached file
    * @param data - Parsed data payload to store
    * @param fingerprint - Current SHA-256 content hash of the file
+   * @param measured - Stat snapshot the caller already has for these bytes.
+   *   When supplied, no `fs.statSync` is issued: the loader has just stat'ed the
+   *   file for the read-cap guard and read it, so a second stat only repeats the
+   *   syscall a one-shot process can never amortise (WS6-002). A stale snapshot
+   *   cannot serve stale data — a later `get` compares this size and mtime
+   *   against the disk and evicts or re-verifies on any mismatch.
    * @returns Void
    *
    * @remarks
-   * Captures current `mtime` and `size` via `fs.statSync`. If the file does not exist or stat fails, the entry is not stored.
+   * Captures current `mtime` and `size` via `fs.statSync`, or uses `measured`
+   * when the caller has them. If the file does not exist or stat fails, the
+   * entry is not stored.
    *
    * @example
    * ```typescript
@@ -188,16 +216,22 @@ class FileCache<T = unknown> {
    * cache.set('/vault/note.md', parsedAst, hash);
    * ```
    */
-  set(filePath: string, data: T, fingerprint?: string): void {
+  set(filePath: string, data: T, fingerprint?: string, measured?: FileStatSnapshot, verifyMeasured = true): void {
     try {
-      const stats = fs.statSync(filePath);
+      const stats = measured ?? fs.statSync(filePath);
       const fp = fingerprint ?? computeFingerprint(fs.readFileSync(filePath, 'utf8'));
+      // Re-insert (rather than overwrite in place) so the map's insertion
+      // order stays the recency order {@link evictIfNeeded} reads: `Map.set`
+      // keeps an existing key's original slot, which would make a rewritten
+      // entry look older than its neighbours.
+      this.cache.delete(filePath);
       this.cache.set(filePath, {
         mtime: stats.mtimeMs,
         size: stats.size,
         fingerprint: fp,
         data,
         lastVerified: Date.now(),
+        verifyOnce: measured !== undefined && verifyMeasured,
       });
       this.evictIfNeeded();
     } catch {
@@ -206,29 +240,38 @@ class FileCache<T = unknown> {
   }
 
   /**
-   * Evicts the least-recently-verified entry while the cache exceeds its cap.
+   * Marks an entry as the most recently used.
+   *
+   * @param filePath - Path of the entry being served
+   * @param entry - The entry the caller is about to return
+   * @returns Void
+   *
+   * @remarks
+   * `Map` preserves insertion order, so deleting and re-inserting the key moves
+   * it to the tail — the recency order {@link evictIfNeeded} relies on. This is
+   * O(1); the previous implementation scanned every entry for the smallest
+   * `lastVerified` on each insert beyond the cap, which cost 40 ms at 3,000
+   * notes and 361 ms at 10,000 (WS6-002).
+   */
+  private touch(filePath: string, entry: CacheEntry<T>): void {
+    this.cache.delete(filePath);
+    this.cache.set(filePath, entry);
+  }
+
+  /**
+   * Evicts the least-recently-used entry while the cache exceeds its cap.
    *
    * @returns Void
    *
    * @remarks
    * Enforces the LRU bound established by the constructor's `maxEntries`.
-   * The entry with the smallest `lastVerified` timestamp — the one least
-   * recently read (via {@link FileCache.get}) or written (via
-   * {@link FileCache.set}) — is removed first. Because `set` adds a single
-   * entry at a time, at most one entry is evicted per call (#368).
+   * Recency is the map's own insertion order, refreshed by {@link touch} on
+   * every hit and by re-insertion in {@link set}, so eviction is O(1) per call
+   * instead of a full scan of the map.
    */
   private evictIfNeeded(): void {
     while (this.cache.size > this.maxEntries) {
-      let oldestKey: string | undefined;
-      let oldestVerified = Infinity;
-
-      for (const [key, entry] of this.cache) {
-        if (entry.lastVerified < oldestVerified) {
-          oldestVerified = entry.lastVerified;
-          oldestKey = key;
-        }
-      }
-
+      const oldestKey = this.cache.keys().next().value;
       if (oldestKey === undefined) break;
       this.cache.delete(oldestKey);
     }
@@ -271,3 +314,4 @@ class FileCache<T = unknown> {
 }
 
 export { FileCache, UNSETTLED_HORIZON, MAX_CACHE_ENTRIES };
+export type { FileStatSnapshot };

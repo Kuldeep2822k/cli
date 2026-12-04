@@ -12,7 +12,7 @@ import { ExitCode, exitCodeFor } from './exit-codes';
 import fs from 'fs';
 import path from 'path';
 import {
-  loadTopics,
+  loadTopicMetadata,
   getDrafts,
   getTopicDrafts,
   deleteTopicDrafts,
@@ -33,7 +33,7 @@ import {
   hasCompletedSession,
   formatCheckpointMarker,
 } from '../storage';
-import type { LoadedTopic } from '../storage';
+import type { TopicMetadata } from '../storage';
 import { resolveTopicQuery } from './topic-query';
 import { DraftRecoveryAction, SessionOptions } from '../types';
 
@@ -49,7 +49,7 @@ export type SessionTopicOutcome =
   | { kind: 'topic'; topicId: string }
   | { kind: 'none' }
   | { kind: 'not-found'; query: string }
-  | { kind: 'ambiguous'; query: string; candidates: LoadedTopic[] };
+  | { kind: 'ambiguous'; query: string; candidates: TopicMetadata[] };
 
 /** The two outcomes that are a refused `--topic` argument rather than a decision. */
 type SessionTopicFailure = Extract<SessionTopicOutcome, { kind: 'not-found' | 'ambiguous' }>;
@@ -98,7 +98,10 @@ function resolveSessionTopicResolution(
   const trimmed = typeof explicitTopic === 'string' ? explicitTopic.trim() : '';
   if (trimmed.length > 0) {
     if (trimmed.toLowerCase() === '(none)') return { kind: 'none' };
-    const resolution = resolveTopicQuery(loadTopics(vaultPath), trimmed);
+    // WS6-006: a session records the topic's canonical id, so the query only
+    // needs note identity — the metadata-only scan yields the identical
+    // id/title/path values without reading or hashing a single body.
+    const resolution = resolveTopicQuery(loadTopicMetadata(vaultPath), trimmed);
     if (resolution.kind === 'none') {
       // #313: an explicit `--topic` that names the in-flight session's stored
       // `active_topic` is tolerated for end/draft even when the note was

@@ -5,9 +5,14 @@
  * Uses `yaml` Concrete Syntax Tree (CST) document manipulation to parse and update YAML frontmatter
  * in Markdown files while non-destructively preserving existing comments, property ordering, unknown keys,
  * custom formatting, and block scalar structures.
+ *
+ * @remarks
+ * The parser is loaded lazily through {@link yamlRuntime} (WS6-004): importing
+ * the storage barrel must not cost the `yaml` module, because `session list`
+ * and the config commands never parse a note.
  */
 
-import { parseDocument, Document } from 'yaml';
+import { yamlRuntime } from './yaml-runtime';
 import crypto from 'crypto';
 import { FrontmatterResult, NodeError } from '../types';
 
@@ -62,7 +67,7 @@ function parseFrontmatter(content: string): FrontmatterResult {
   }
 
   try {
-    const doc = parseDocument(raw);
+    const doc = yamlRuntime().parseDocument(raw);
     if (doc.errors && doc.errors.length > 0) {
       // `length > 0` was checked, so a first error exists; the fallback names
       // the failure explicitly instead of producing an undefined message.
@@ -174,7 +179,7 @@ function updateFrontmatter(
   }
 
   if (parsed.raw === null) {
-    const doc = new Document(updates);
+    const doc = new (yamlRuntime().Document)(updates);
     const yamlContent = doc.toString();
     // No existing block to sample, so the file as a whole decides: the body
     // being prefixed below is that same text and keeps its endings.
@@ -183,7 +188,7 @@ function updateFrontmatter(
   }
 
   // Parse as YAML document to preserve CST (handling empty raw block if present)
-  const doc = parsed.raw.trim().length > 0 ? parseDocument(parsed.raw) : new Document({});
+  const doc = parsed.raw.trim().length > 0 ? yamlRuntime().parseDocument(parsed.raw) : new (yamlRuntime().Document)({});
 
   for (const key of removals) {
     doc.delete(key);
