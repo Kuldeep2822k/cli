@@ -1,7 +1,7 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
 import { ExitCode, exitCodeFor } from './exit-codes';
-import { sanitizeForDisplay } from './display-safety';
+import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
 /**
  * Progress Command Handler
  * Shows learning progress summary
@@ -108,7 +108,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
     if (loaded.length === 0 && !options.topic) {
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           active_topic_count: 0,
           archived_topic_count: 0,
           global_mastery: null,
@@ -141,7 +141,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       if (resolution.kind === 'none') {
         if (jsonMode) {
-          console.error(JSON.stringify({ error: `Topic not found: ${options.topic}` }));
+          console.error(stringifyMachineOutput({ error: `Topic not found: ${options.topic}` }));
         } else {
           console.error(`Error: Topic not found: ${options.topic}`);
         }
@@ -154,7 +154,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
       // report whichever substring hit came first in load order.
       if (resolution.kind === 'ambiguous') {
         if (jsonMode) {
-          console.error(JSON.stringify({
+          console.error(stringifyMachineOutput({
             error: `Multiple topics match: ${options.topic}`,
             matches: resolution.candidates.map((c) => c.palee_id),
           }));
@@ -171,7 +171,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       const match = toProgressTopic(resolution.topic);
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           id: match.id,
           title: match.title,
           path: match.path,
@@ -237,7 +237,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
       };
 
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           active_topic_count: activeCount,
           archived_topic_count: archivedTopics.length,
           global_mastery: globalMastery,

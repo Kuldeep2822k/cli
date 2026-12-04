@@ -96,7 +96,7 @@ PALEE implements the standard 6-point SuperMemo recall grading scale [src/cli/re
 
 When `palee review` executes [src/cli/review.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/cli/review.ts):
 
-1. **Topic Resolution**: Discovers candidate notes by checking exact ID matches, ID substring matches, and case-insensitive title substring matches. If multiple notes match, it lists all candidates and exits with code `2` to prevent ambiguous writes. If *nothing* matched, the query is compared once against each note's vault-relative path — `next` and `plan` print that path, so feeding the displayed identifier back is a valid lookup, not a refusal. The path comparison is exact after folding `\` to `/` (and case on Windows, where the filesystem does the same); because an ID or title hit is settled first, the path reading can never dislodge a match the learner already had (#313).
+1. **Topic Resolution**: Discovers candidate notes by checking exact `palee_id`, then exact title (case-insensitive), then a case-insensitive ID/title substring. If multiple notes match at the decisive rung, it lists all candidates and exits with code `2` to prevent ambiguous writes. The exact vault-relative path is the last resort, consulted only when nothing matched by ID or title — `next` and `plan` print that path, so feeding the displayed identifier back is a valid lookup (#313). The path comparison is exact after folding `\` to `/` (and case on Windows, where the filesystem does the same); because an ID or title hit is settled first, the path reading can never dislodge a match the learner already had. Advanced alias, slug and token-distance matching are planned, not shipped.
 2. **SM-2 State Calculation**:
    - **Ease Factor Delta**:
 
@@ -341,7 +341,7 @@ palee assess <topic> [--conceptual N] [--practical N] [--debug N] [--feynman N] 
 
 | Argument / Option | Type | Valid Values | Description | Example |
 | :--- | :--- | :--- | :--- | :--- |
-| `<topic>` | `string` | an exact `palee_id`, or a substring of one, or a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. An exact ID wins outright, so a note called `T-math-2` cannot turn `T-math` into an ambiguity error; the path is consulted only when nothing matched by ID or title. | `"Recursion"` |
+| `<topic>` | `string` | an exact `palee_id`, an exact title (case-insensitive), a substring of an ID, a case-insensitive fragment of a title, or the note's exact vault path | The topic being assessed. The rungs are ordered: exact ID wins outright, so `T-math-2` cannot turn `T-math` into an ambiguity; exact title next; substring after that; the exact path is the last resort so it cannot dislodge an ID/title match. | `"Recursion"` |
 | `--conceptual <N>` | `number` | `0`..`1` | Understanding of the idea itself. | `0.8` |
 | `--practical <N>` | `number` | `0`..`1` | Ability to apply it. | `0.7` |
 | `--debug <N>` | `number` | `0`..`1` | Troubleshooting a broken case. | `0.6` |

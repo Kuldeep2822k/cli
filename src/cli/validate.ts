@@ -13,7 +13,7 @@ import { formatHuman, formatJson } from '../validation/format';
 import { VALIDATION_RULES } from '../validation';
 import { repairReviewFields } from '../validation/rules/valid-review-fields';
 import { toJsonSafeValue } from '../diagnostic-value';
-import { sanitizeForDisplay } from './display-safety';
+import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
 import type { ValidationContext, ValidationIssue, ValidationRule } from '../validation/types';
 import {
   updateFrontmatter,
@@ -500,7 +500,7 @@ async function validateCommand(options: ValidateOptions = {}): Promise<void> {
         json.repairs = repairs;
         json.repair_conflicts = conflicts;
       }
-      console.log(JSON.stringify(json));
+      console.log(stringifyMachineOutput(json));
       if (errorCount > 0 || (options.strict && warningCount > 0)) {
         process.exitCode = ExitCode.Validation;
       }

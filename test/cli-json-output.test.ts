@@ -10,6 +10,7 @@ import { dashboardCommand } from '../src/cli/dashboard';
 import { validateCommand } from '../src/cli/validate';
 import { sessionCommand } from '../src/cli/session';
 import { reviewCommand } from '../src/cli/review';
+import { stringifyMachineOutput } from '../src/cli/display-safety';
 import configCommand, { saveConfig, loadConfig } from '../src/cli/config';
 
 describe('CLI Machine-Readable --json Output (Invariant INV-30)', () => {
@@ -1119,6 +1120,43 @@ depends_on: []
       await sessionCommand('start', { topic: 'T-topic-json' });
       assert.strictEqual(loggedOutputs.length, 1);
       assert.strictEqual(getLastParsedJson().status, 'started');
+    });
+  });
+
+  describe('JSON output escapes terminal-active characters (INV-30)', () => {
+    test('the shared serialiser escapes C1 and bidi without changing decoded values', () => {
+      const original = {
+        title: 'Evil \u009b31m\u202etitle',
+        body: 'line one\nline two\tend',
+        nested: [{ path: 'ok\u009b2J' }],
+        count: 3,
+      };
+      const raw = stringifyMachineOutput(original);
+      assert.ok(!raw.includes('\u009b'), 'C1 must not appear raw');
+      assert.ok(!raw.includes('\u202e'), 'bidi must not appear raw');
+      assert.ok(raw.includes('\\u009b'), 'the C1 character must be escaped, not removed');
+      assert.ok(raw.includes('\\u202e'), 'the bidi character must be escaped, not removed');
+      const parsed = JSON.parse(raw) as typeof original;
+      assert.strictEqual(parsed.title, original.title);
+      assert.strictEqual(parsed.body, original.body);
+      assert.strictEqual(parsed.nested[0]?.path, original.nested[0]?.path);
+      assert.strictEqual(parsed.count, 3);
+    });
+
+    test('next --json escapes C1 and bidi from a vault title', async () => {
+      fs.writeFileSync(
+        path.join(tmpDir, 'evil.md'),
+        '---\npalee_schema: 1\npalee_id: T-evil\ntitle: "Evil \\u009B31m\\u202Etitle"\ndifficulty: beginner\ntopic_mastery: 0\ndepends_on: []\n---\n# Evil\n',
+        'utf8',
+      );
+      await nextCommand({ json: true });
+      const raw = loggedOutputs[loggedOutputs.length - 1];
+      assert.ok(raw, 'expected a JSON document');
+      assert.ok(!raw.includes('\u009b'), 'C1 CSI reached JSON output');
+      assert.ok(!raw.includes('\u202e'), 'bidi override reached JSON output');
+      assert.ok(raw.includes('\\u009b') && raw.includes('\\u202e'), 'the characters must be escaped');
+      const data = JSON.parse(raw) as { next: { title: string } };
+      assert.strictEqual(data.next.title, 'Evil \u009b31m\u202etitle');
     });
   });
 });

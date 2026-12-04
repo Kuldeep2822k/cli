@@ -1,6 +1,6 @@
 import { loadConfig } from './config';
 import { emitError, isJsonOutput, printEmptyVaultOnboarding, validateVaultPath } from './onboarding';
-import { sanitizeForDisplay } from './display-safety';
+import {  sanitizeForDisplay , stringifyMachineOutput } from './display-safety';
 import { exitCodeFor } from './exit-codes';
 /**
  * Plan Command Handler
@@ -108,7 +108,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
 
     if (topics.size === 0) {
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           total_topics: 0,
           active_topic_count: 0,
           archived_topic_count: 0,
@@ -169,7 +169,7 @@ async function planCommand(options: PlanOptions = {}): Promise<void> {
     }));
 
     if (jsonMode) {
-      console.log(JSON.stringify({
+      console.log(stringifyMachineOutput({
         total_topics: topics.size,
         active_topic_count: activeTopics.length,
         archived_topic_count: archivedCount,

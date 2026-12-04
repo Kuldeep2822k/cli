@@ -2,7 +2,7 @@ import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
 import { resolveVaultTarget, vaultTargetFields } from './vault-echo';
-import { sanitizeForDisplay, sanitizeMultilineForDisplay } from './display-safety';
+import {  sanitizeForDisplay, sanitizeMultilineForDisplay , stringifyMachineOutput } from './display-safety';
 import { ExitCode, exitCodeFor } from './exit-codes';
 /**
  * Session Command Handler
@@ -175,7 +175,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   if (outcome.kind === 'ambiguous') {
     const matches = outcome.candidates.map((c) => c.palee_id);
     if (jsonMode) {
-      console.error(JSON.stringify({
+      console.error(stringifyMachineOutput({
         error: `Multiple topics match: ${outcome.query}`,
         matches,
       }));
@@ -191,7 +191,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   }
 
   if (jsonMode) {
-    console.error(JSON.stringify({ error: `No topic found matching "${outcome.query}"` }));
+    console.error(stringifyMachineOutput({ error: `No topic found matching "${outcome.query}"` }));
   } else {
     console.error(`Error: No topic found matching "${outcome.query}"`);
   }
@@ -212,7 +212,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
  */
 function reportNoActiveSession(jsonMode: boolean): void {
   if (jsonMode) {
-    console.error(JSON.stringify({ error: 'no active session' }));
+    console.error(stringifyMachineOutput({ error: 'no active session' }));
   } else {
     console.error('Error: no active session. Run "palee session start" before "palee session end".');
   }
@@ -283,7 +283,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       if (drafts.length > 0) {
         if (jsonMode && !options.interactive) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             status: 'drafts_pending',
             draft_count: drafts.length,
             drafts: drafts.map((d) => path.basename(d)),
@@ -412,7 +412,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (stdinInterrupted) reasons.push('stdin closed');
           const why = `Draft recovery was not completed${reasons.length > 0 ? ` (${reasons.join('; ')})` : ''}.`;
           if (jsonMode) {
-            console.error(JSON.stringify({
+            console.error(stringifyMachineOutput({
               error: why,
               unresolved_drafts: unresolvedDrafts,
               remedy: 'Run "palee session start --interactive" at a terminal to resolve them.',
@@ -555,7 +555,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       if (jsonMode) {
         // The same facts the banner prints, as one document: a caller that asked
         // for JSON gets the started state, not a paragraph.
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'started',
           active_topic: frontmatter?.active_topic ?? null,
           last_session: frontmatter?.last_session ?? null,
@@ -633,7 +633,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
       const draftRelPath = path.relative(vaultPath, draftPath);
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'drafted',
           draft_id: draftId,
           topic_id: topicId,
@@ -686,7 +686,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
         await clearActiveSession(vaultPath);
         const sessionPath = path.join(vaultPath, '.palee', 'sessions', `${activeSession.session_id}.md`);
         if (jsonMode) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             status: 'already_recorded',
             session_id: activeSession.session_id,
             topic_id: topicId,
@@ -903,7 +903,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       }
 
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           status: 'recorded',
           session_id: sessionId,
           topic_id: topicId,
@@ -929,7 +929,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const sessionsDir = path.join(vaultPath, '.palee', 'sessions');
       if (!fs.existsSync(sessionsDir)) {
         if (jsonMode) {
-          console.log(JSON.stringify({
+          console.log(stringifyMachineOutput({
             confirmed: [],
             drafts: [],
             total_confirmed: 0,
@@ -946,7 +946,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
       const drafts = files.filter(f => f.startsWith('DRAFT-S-') && f.endsWith('.md')).sort().reverse();
 
       if (jsonMode) {
-        console.log(JSON.stringify({
+        console.log(stringifyMachineOutput({
           confirmed,
           drafts,
           total_confirmed: confirmed.length,
@@ -976,7 +976,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
     const validActions = ['start', 'end', 'draft', 'list'];
     if (jsonMode) {
-      console.error(JSON.stringify({ error: `Unknown session action: '${action}'`, valid_actions: validActions }));
+      console.error(stringifyMachineOutput({ error: `Unknown session action: '${action}'`, valid_actions: validActions }));
     } else {
       console.error(`Error: Unknown session action: '${action}'`);
       console.error(`Valid actions: ${validActions.join(', ')}`);

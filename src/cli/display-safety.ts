@@ -61,3 +61,26 @@ export function sanitizeMultilineForDisplay(value: string): string {
 export function sanitizePathForDisplay(value: string | undefined): string {
   return sanitizeForDisplay(value ?? '');
 }
+
+/**
+ * Serialises a machine-readable payload, escaping terminal-active characters in
+ * the JSON text.
+ *
+ * @param value - The payload handed to `JSON.stringify`
+ * @returns JSON text safe to print or pipe
+ *
+ * @remarks
+ * `JSON.stringify` escapes C0, but not the C1 range or bidi controls: a vault
+ * title carrying `U+009B` or `U+202E` would reach `--json` consumers raw and can
+ * still drive a terminal that renders the output (INV-30). Serialise first, then
+ * replace every remaining terminal-active character with a `\uXXXX` escape
+ * **inside the JSON string**. `JSON.parse` recovers the original value, so a
+ * filename or path reported by `--json` still opens the file on disk; only the
+ * wire bytes change. Removing the character instead would silently alter machine
+ * values (a session filename would no longer name its directory entry).
+ */
+export function stringifyMachineOutput(value: unknown): string {
+  return JSON.stringify(value).replace(TERMINAL_ACTIVE_CHARACTERS, (character) =>
+    `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}

@@ -148,18 +148,20 @@ depends_on: ["T-missing\\x1b\\a"]
     assert.ok(nextOutput.includes(VISIBLE_TITLE), `next must print the visible title:\n${nextOutput}`);
   });
 
-  test('--json keeps the stored value: the escaping is the wire format\'s job', async () => {
+  test('--json escapes terminal-active characters without changing the value', async () => {
     loggedOutputs = [];
     await planCommand({ json: true });
     const raw = loggedOutputs[loggedOutputs.length - 1];
     assert.ok(raw, 'plan --json printed nothing');
-    // No literal control byte reaches the wire either: JSON.stringify escapes it.
+    // No literal control byte reaches the wire: the shared serialiser escapes
+    // C0/C1 and bidi inside the JSON string, so JSON.parse recovers the value.
     assert.ok(!raw.includes(ESC), 'the JSON payload must not carry a literal ESC');
+    assert.ok(!raw.includes(BEL), 'the JSON payload must not carry a literal BEL');
     const parsed = JSON.parse(raw) as { reviews_due: Array<{ title: string }> };
     assert.strictEqual(
       parsed.reviews_due[0]?.title,
       SEED_TITLE,
-      'machine output carries the stored title, not the rendered one'
+      'machine output must decode back to the stored title'
     );
   });
 

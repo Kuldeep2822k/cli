@@ -59,15 +59,22 @@ function resolveTopicQuery<T extends TopicMetadata>(
   // specific request into an ambiguity error that writes nothing — nor, under
   // the first-match-wins resolution `progress` used to do, silently report on
   // the wrong topic.
-  const exact = loaded.filter((t) => t.palee_id === query);
+  const exactId = loaded.filter((t) => t.palee_id === query);
+  // INV-27's second rung: an exact title (case-insensitive, because a learner
+  // typing a displayed title should not have to match its capitalisation) beats
+  // a longer title that merely contains it. Without this rung `Git` and
+  // `Git Rebase` resolved to an ambiguity error even though one title is exact.
+  const exactTitle = loaded.filter((t) => t.title.toLowerCase() === query.toLowerCase());
   const candidates =
-    exact.length > 0
-      ? exact
-      : loaded.filter(
-          (t) =>
-            t.palee_id.includes(query) ||
-            t.title.toLowerCase().includes(query.toLowerCase())
-        );
+    exactId.length > 0
+      ? exactId
+      : exactTitle.length > 0
+        ? exactTitle
+        : loaded.filter(
+            (t) =>
+              t.palee_id.toLowerCase().includes(query.toLowerCase()) ||
+              t.title.toLowerCase().includes(query.toLowerCase())
+          );
 
   if (candidates.length > 1) return { kind: 'ambiguous', candidates };
   // `noUncheckedIndexedAccess` types `candidates[0]` as possibly-undefined; the
@@ -76,23 +83,18 @@ function resolveTopicQuery<T extends TopicMetadata>(
   if (single !== undefined) return { kind: 'single', topic: single };
 
   // #313: `next`, `plan` and `adopt` print a topic's vault path, so the learner has
-  // been handed an identifier the tool then refused. Only reached when no id or
-  // title matched anything at all — an existing id/title match is never shadowed by
-  // a path reading, and an exact path is unique by construction (`walkVault` visits a
-  // physical note once), so this can only name the one note that is there.
+  // been handed an identifier the tool then refused. This stays the last resort:
+  // an existing id, exact title or substring match is never shadowed by a path
+  // reading, so adding it cannot move an existing resolution. An exact path is
+  // unique by construction (`walkVault` visits a physical note once).
   // #442 deliberately did NOT widen this to a loose basename or an extension-less
-  // path: `#313` requires `one.md`/`w/one` to stay refused for a note at `w/one.md`
-  // (a bare fragment turns every lookup into a candidate hunt, and a shared stem is
-  // ambiguous). The CLI prints the full path, so `01-python-basics.md` already resolves.
+  // path: `#313` requires `one.md`/`w/one` to stay refused for a note at `w/one.md`.
   const wanted = normalizeTopicPath(query);
   const byPath = loaded.filter((t) => normalizeTopicPath(t.path) === wanted);
   if (byPath.length === 0) return { kind: 'none' };
   if (byPath.length > 1) return { kind: 'ambiguous', candidates: byPath };
   const found = byPath[0];
-  if (found === undefined) {
-    // Unreachable: the empty and multi-match cases return above.
-    return { kind: 'none' };
-  }
+  if (found === undefined) return { kind: 'none' };
   return { kind: 'single', topic: found };
 }
 
