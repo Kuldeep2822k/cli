@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
+import { utcStamp } from '../utc-stamp';
 import { assertContainedInVault } from './containment';
 import { foldIdentity } from './vault-walker';
 import { LockData, NodeError } from '../types';
@@ -142,7 +143,8 @@ interface ParsedLock {
  * ```
  */
 function generateLockId(): string {
-  const timestamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, '');
+  // One UTC stamp builder for lock, session and topic ids (WS4-010).
+  const timestamp = utcStamp(new Date(), 'T');
   const random = crypto.randomBytes(4).toString('hex');
   return `L-${timestamp}-${random}`;
 }

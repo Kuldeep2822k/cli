@@ -223,7 +223,7 @@ function matchSegmentWildcard(pattern: string, str: string): boolean {
  * @param target - Target path string; its filename's edge whitespace is significant
  * @returns `true` if path matches glob
  */
-export function matchPathGlob(glob: string, target: string): boolean {
+function matchPathGlob(glob: string, target: string): boolean {
   const gNorm = glob.replace(/\\/g, '/').replace(/^\.\//, '').trim();
   // Separator-normalized but untrimmed: the filename keeps the whitespace the volume
   // gave it. `tNorm` drops it, which is right for segment comparison — a padded segment

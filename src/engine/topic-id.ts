@@ -11,6 +11,7 @@
  */
 
 import crypto from 'crypto';
+import { utcStamp } from '../utc-stamp';
 
 /** Supported note-format version for `palee_schema` (Phase 1 supports only 1). */
 export const SUPPORTED_SCHEMA_VERSION = 1;
@@ -72,10 +73,10 @@ export { isValidTopicId };
  * ```
  */
 export function generateTopicId(): string {
-  const now = new Date();
-  // YYYYMMDD-HHMMSS — lowercase/numeric only, matching the ID policy
-  const date = now.toISOString().slice(0, 10).replace(/-/g, '');
-  const time = now.toISOString().slice(11, 19).replace(/:/g, '');
+  // YYYYMMDD-HHMMSS — lowercase/numeric only, matching the ID policy. The
+  // stamp is shared with lock and session ids (WS4-010); only the separator
+  // differs, and it is that format the ID policy accepts.
+  const stamp = utcStamp(new Date(), '-');
   const random = crypto.randomBytes(4).toString('hex'); // 8 hex characters (32 bits of entropy)
-  return `T-${date}-${time}-${random}`;
+  return `T-${stamp}-${random}`;
 }

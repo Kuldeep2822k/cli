@@ -26,6 +26,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { utcStamp } from '../utc-stamp';
 import { parseFrontmatter, updateFrontmatter, computeFingerprint } from './frontmatter';
 import { atomicWrite, isConflictError } from './atomic-write';
 import { Lock } from './lock';
@@ -300,14 +301,8 @@ function readHotMemoryForValidation(vaultPath: string) {
  * ```
  */
 export function generateSessionId(): string {
-  const now = new Date();
-  const year = now.getUTCFullYear();
-  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(now.getUTCDate()).padStart(2, '0');
-  const hours = String(now.getUTCHours()).padStart(2, '0');
-  const minutes = String(now.getUTCMinutes()).padStart(2, '0');
-  const seconds = String(now.getUTCSeconds()).padStart(2, '0');
-  const timestamp = `${year}${month}${day}T${hours}${minutes}${seconds}`;
+  // One UTC stamp builder for lock, session and topic ids (WS4-010).
+  const timestamp = utcStamp(new Date(), 'T');
   const random = crypto.randomBytes(4).toString('hex');
   return `S-${timestamp}-${random}`;
 }

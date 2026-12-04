@@ -21,8 +21,11 @@ import { PALEE_ARGV } from './palee-cli';
  *
  * Contracts pinned here:
  * - the fatal path ends by setting `process.exitCode` and returning, never
- *   `process.exit()`, so writes still queued to a redirected stdout are flushed
+ *   `process.exit()`, so writes still queued to a redirected stream are flushed
  *   before the process ends and a piped caller receives complete JSON (#320);
+ * - the fatal payload leaves on `stderr`, where every other machine-readable
+ *   failure goes, so a stdout-only parser cannot mistake a crash for a
+ *   success document (WS4-007);
  * - a human gets the message, not the stack; the stack is opt-in through
  *   `PALEE_DEBUG` (#338);
  * - JSON mode is the command's parsed `--json` option, not a positional sniff
@@ -40,8 +43,8 @@ const MARKER = 'palee-fatal-probe';
 /** Frames in a V8 stack trace; their presence means the raw error was dumped. */
 const STACK_FRAME = /^\s+at\s+\S/mu;
 
-function payloadLine(stdout: string): string | undefined {
-  return stdout.split('\n').find((line) => line.startsWith('{"status":"error"'));
+function payloadLine(stream: string): string | undefined {
+  return stream.split('\n').find((line) => line.startsWith('{"status":"error"'));
 }
 
 describe('Entry-point fatal output contract (#320, #338)', () => {
@@ -141,11 +144,16 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     const run = runFatal(['dashboard', '--json'], { repeat: 2_000_000 });
     assert.strictEqual(run.status, 5);
 
-    const line = payloadLine(run.stdout);
-    assert.ok(line, `the JSON payload must reach stdout, got ${run.stdout.length} bytes`);
+    const line = payloadLine(run.stderr);
+    assert.ok(line, `the JSON payload must reach stderr, got ${run.stderr.length} bytes`);
     assert.ok(
-      run.stdout.endsWith('}\n'),
-      `stdout must end with the closed payload, got ...${JSON.stringify(run.stdout.slice(-40))}`
+      run.stderr.endsWith('}\n'),
+      `stderr must end with the closed payload, got ...${JSON.stringify(run.stderr.slice(-40))}`
+    );
+    assert.strictEqual(payloadLine(run.stdout), undefined, 'the fatal payload must not appear on stdout');
+    assert.ok(
+      !run.stdout.includes('"status":"error"'),
+      'a stdout-only parser must never receive a fatal error document',
     );
 
     const parsed = JSON.parse(line) as { status: string; code: number; error: string };
@@ -228,7 +236,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     for (const mode of ['rejection', 'uncaught'] as const) {
       const json = runFatal(['dashboard', '--json'], { mode, repeat: 32 });
       assert.strictEqual(json.status, 5, `${mode}: the unexpected-exception code must win`);
-      const line = payloadLine(json.stdout);
+      const line = payloadLine(json.stderr);
       assert.ok(line, `${mode}: JSON mode must still receive the fatal payload`);
       const parsed = JSON.parse(line) as { status: string; code: number; error: string };
       assert.strictEqual(parsed.status, 'error');
@@ -251,9 +259,10 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     // asked for text.
     const run = runFatal(['config', '--', '--json']);
     assert.strictEqual(run.status, 5);
-    assert.ok(
-      payloadLine(run.stdout) === undefined,
-      `a positional --json value must not switch the fatal path to JSON, got: ${JSON.stringify(run.stdout.slice(-200))}`
+    assert.strictEqual(
+      payloadLine(run.stderr),
+      undefined,
+      `a positional --json value must not switch the fatal path to JSON, got: ${JSON.stringify(run.stderr.slice(-200))}`
     );
     assert.match(run.stderr, new RegExp(MARKER, 'u'), 'it stays a plain-text message on stderr');
     assert.ok(!STACK_FRAME.test(run.stderr));
@@ -265,7 +274,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     // a `--json` caller in JSON.
     const json = runFatal(['dashboard', '--json'], { stage: 'preAction', repeat: 32 });
     assert.strictEqual(json.status, 5);
-    const line = payloadLine(json.stdout);
+    const line = payloadLine(json.stderr);
     assert.ok(line, 'with no parsed options the argv sniff still emits JSON');
     assert.strictEqual((JSON.parse(line) as { code: number }).code, 5);
 
@@ -282,12 +291,12 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     // escaped-exception path too, matching every command's success path.
     const run = runFatal(['dashboard'], { paleeJson: '1', repeat: 32 });
     assert.strictEqual(run.status, 5);
-    const line = payloadLine(run.stdout);
-    assert.ok(line, 'PALEE_JSON=1 must emit the JSON fatal payload on stdout');
+    const line = payloadLine(run.stderr);
+    assert.ok(line, 'PALEE_JSON=1 must emit the JSON fatal payload on stderr');
     assert.strictEqual((JSON.parse(line) as { code: number }).code, 5);
 
     const off = runFatal(['dashboard'], { paleeJson: 'no', repeat: 32 });
-    assert.strictEqual(payloadLine(off.stdout), undefined, "PALEE_JSON='no' is not an opt-in");
+    assert.strictEqual(payloadLine(off.stderr), undefined, "PALEE_JSON='no' is not an opt-in");
     assert.match(off.stderr, new RegExp(MARKER, 'u'));
   });
 
@@ -299,7 +308,7 @@ describe('Entry-point fatal output contract (#320, #338)', () => {
     const run = runFatal(['review', 'T-json-only-topic', '4'], { paleeJson: '1', repeat: 32 });
     assert.strictEqual(run.status, 5);
     assert.strictEqual(
-      payloadLine(run.stdout),
+      payloadLine(run.stderr),
       undefined,
       'a command with no JSON mode must not answer a JSON payload'
     );

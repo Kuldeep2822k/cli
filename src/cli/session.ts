@@ -1,6 +1,7 @@
 import readline from 'readline';
 import { loadConfig } from './config';
 import { isJsonOutput, emitError } from './onboarding';
+import { errorEnvelope } from './json-contract';
 import { resolveVaultTarget, vaultTargetFields } from './vault-echo';
 import { sanitizeForDisplay, sanitizeMultilineForDisplay } from './display-safety';
 import { ExitCode, exitCodeFor } from './exit-codes';
@@ -175,10 +176,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   if (outcome.kind === 'ambiguous') {
     const matches = outcome.candidates.map((c) => c.palee_id);
     if (jsonMode) {
-      console.error(JSON.stringify({
-        error: `Multiple topics match: ${outcome.query}`,
-        matches,
-      }));
+      console.error(JSON.stringify(errorEnvelope(`Multiple topics match: ${outcome.query}`, { matches })));
     } else {
       console.error(`Error: Multiple topics match "${outcome.query}":`);
       for (const candidate of outcome.candidates) {
@@ -191,7 +189,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
   }
 
   if (jsonMode) {
-    console.error(JSON.stringify({ error: `No topic found matching "${outcome.query}"` }));
+    console.error(JSON.stringify(errorEnvelope(`No topic found matching "${outcome.query}"`)));
   } else {
     console.error(`Error: No topic found matching "${outcome.query}"`);
   }
@@ -212,7 +210,7 @@ function reportUnresolvedSessionTopic(outcome: SessionTopicFailure, jsonMode: bo
  */
 function reportNoActiveSession(jsonMode: boolean): void {
   if (jsonMode) {
-    console.error(JSON.stringify({ error: 'no active session' }));
+    console.error(JSON.stringify(errorEnvelope('no active session')));
   } else {
     console.error('Error: no active session. Run "palee session start" before "palee session end".');
   }
@@ -412,11 +410,10 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
           if (stdinInterrupted) reasons.push('stdin closed');
           const why = `Draft recovery was not completed${reasons.length > 0 ? ` (${reasons.join('; ')})` : ''}.`;
           if (jsonMode) {
-            console.error(JSON.stringify({
-              error: why,
+            console.error(JSON.stringify(errorEnvelope(why, {
               unresolved_drafts: unresolvedDrafts,
               remedy: 'Run "palee session start --interactive" at a terminal to resolve them.',
-            }));
+            })));
           } else {
             console.error(why);
             console.error('Unresolved draft checkpoint(s):');
@@ -976,7 +973,7 @@ async function sessionCommand(action: string, options: SessionOptions = {}): Pro
 
     const validActions = ['start', 'end', 'draft', 'list'];
     if (jsonMode) {
-      console.error(JSON.stringify({ error: `Unknown session action: '${action}'`, valid_actions: validActions }));
+      console.error(JSON.stringify(errorEnvelope(`Unknown session action: '${action}'`, { valid_actions: validActions })));
     } else {
       console.error(`Error: Unknown session action: '${action}'`);
       console.error(`Valid actions: ${validActions.join(', ')}`);

@@ -17,6 +17,7 @@ import { normalizeDependencies } from './dependencies';
 // the same one the adopt scans and `adopt --undo` apply — so this loader's copy
 // can never silently drift from them again.
 import { isValidPaleeId } from '../engine/tier0-hygiene';
+import { normalizeScoreOr } from '../scoring';
 import { TopicNode, normalizeDifficulty, normalizeAssessedAt, normalizeDependsOnSource } from '../types';
 
 /** Module-level topic file cache */
@@ -155,8 +156,10 @@ export interface LoadTopicsOptions {
  * Parses and clamps a score value to `[0.0, 1.0]` with 4 decimal places.
  *
  * @remarks
- * If `val` cannot be parsed into a finite number, the provided `fallback` value is returned
- * unchanged without clamping.
+ * Delegates the arithmetic to the shared `normalizeScoreOr` (WS4-008), so the
+ * loader and the mastery engine cannot round or clamp differently. If `val`
+ * cannot be parsed into a finite number, the provided `fallback` value is
+ * returned unchanged without clamping.
  *
  * @param val - Score input
  * @param fallback - Default fallback if invalid (default: 0.0)
@@ -170,20 +173,10 @@ export interface LoadTopicsOptions {
  * ```
  */
 function parseScore(val: unknown, fallback: number = 0.0): number {
-  if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return fallback;
-    return Math.round(Math.max(0, Math.min(1, val)) * 10000) / 10000;
-  }
-  if (typeof val === 'string') {
-    const trimmed = val.trim();
-    if (trimmed) {
-      const parsed = Number(trimmed);
-      if (Number.isFinite(parsed)) {
-        return Math.round(Math.max(0, Math.min(1, parsed)) * 10000) / 10000;
-      }
-    }
-  }
-  return fallback;
+  // The clamp and the 4-dp rounding live once, in the leaf scoring module
+  // (WS4-008). This wrapper only owns the loader's stricter fallback rule:
+  // unreadable input yields the caller's default unchanged.
+  return normalizeScoreOr(val, fallback);
 }
 
 /**

@@ -11,6 +11,8 @@ import { loadTopicMetadata, type TopicMetadata } from '../storage';
 import { MASTERY_THRESHOLD } from '../engine/mastery';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { summarizeMastery } from '../application/mastery-summary';
+import { normalizeScore } from '../scoring';
+import { errorEnvelope, masteryFields } from './json-contract';
 import { Difficulty, ProgressOptions } from '../types';
 import { resolveTopicQuery } from './topic-query';
 
@@ -141,7 +143,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       if (resolution.kind === 'none') {
         if (jsonMode) {
-          console.error(JSON.stringify({ error: `Topic not found: ${options.topic}` }));
+          console.error(JSON.stringify(errorEnvelope(`Topic not found: ${options.topic}`)));
         } else {
           console.error(`Error: Topic not found: ${options.topic}`);
         }
@@ -154,10 +156,9 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
       // report whichever substring hit came first in load order.
       if (resolution.kind === 'ambiguous') {
         if (jsonMode) {
-          console.error(JSON.stringify({
-            error: `Multiple topics match: ${options.topic}`,
+          console.error(JSON.stringify(errorEnvelope(`Multiple topics match: ${options.topic}`, {
             matches: resolution.candidates.map((c) => c.palee_id),
-          }));
+          })));
         } else {
           console.error(`Error: Multiple topics match "${options.topic}":`);
           for (const c of resolution.candidates) {
@@ -175,7 +176,7 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
           id: match.id,
           title: match.title,
           path: match.path,
-          mastery: match.mastery,
+          ...masteryFields(match.mastery),
           difficulty: match.difficulty,
           repetition: match.repetition,
           lapses: match.lapses,
@@ -219,7 +220,10 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
 
       const globalMastery = rawMastery === null
         ? null
-        : Math.round(rawMastery * 10000) / 10000;
+        // The shared clamp/round implementation (WS4-008): the reported
+        // average, the stored value and the computed mastery agree by
+        // construction, not by three copies of the same arithmetic.
+        : normalizeScore(rawMastery);
 
       const masteryStatus: 'no_data' | 'learning' | 'mastered' = globalMastery === null
         ? 'no_data'
@@ -259,19 +263,19 @@ async function progressCommand(options: ProgressOptions = {}): Promise<void> {
             beginner: {
               total: byDifficulty.beginner.length,
               avg_mastery: byDifficulty.beginner.length > 0
-                ? byDifficulty.beginner.reduce((s, t) => s + t.mastery, 0) / byDifficulty.beginner.length
+                ? normalizeScore(byDifficulty.beginner.reduce((s, t) => s + t.mastery, 0) / byDifficulty.beginner.length)
                 : 0,
             },
             intermediate: {
               total: byDifficulty.intermediate.length,
               avg_mastery: byDifficulty.intermediate.length > 0
-                ? byDifficulty.intermediate.reduce((s, t) => s + t.mastery, 0) / byDifficulty.intermediate.length
+                ? normalizeScore(byDifficulty.intermediate.reduce((s, t) => s + t.mastery, 0) / byDifficulty.intermediate.length)
                 : 0,
             },
             advanced: {
               total: byDifficulty.advanced.length,
               avg_mastery: byDifficulty.advanced.length > 0
-                ? byDifficulty.advanced.reduce((s, t) => s + t.mastery, 0) / byDifficulty.advanced.length
+                ? normalizeScore(byDifficulty.advanced.reduce((s, t) => s + t.mastery, 0) / byDifficulty.advanced.length)
                 : 0,
             },
           },

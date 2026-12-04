@@ -11,6 +11,7 @@ import readline from 'readline';
 import { PaleeConfig, NodeError } from '../types';
 import { ExitCode, exitCodeFor } from './exit-codes';
 import { isJsonOutput, emitError } from './onboarding';
+import { errorEnvelope } from './json-contract';
 import { getConfigPath } from './config-path';
 import { isAffirmativeEnvFlag } from './env-flag';
 import { API_KEY_ENV, OpenAICompatibleProvider, describeForeignText, isSendable, normalizeProviderEndpoint, resolveProviderSettings } from '../ai';
@@ -1009,8 +1010,7 @@ async function confirmCredentialRetarget(
       ? `refusing to change the provider origin from ${previousOrigin} to ${endpoint.origin} while a stored API key is configured`
       : `refusing to change the provider origin to ${endpoint.origin} while a stored API key is configured because the previous base URL cannot be parsed`;
     const how = 'Re-run with --keep-key to keep the stored key, or run `palee config unset-api-key` first';
-    if (json) console.error(JSON.stringify({ error: why, remedy: how }));
-    else { console.error(`Error: ${why}`); console.error(how); }
+    emitError(why, { json }, { remedy: how });
     process.exitCode = ExitCode.Usage;
     return null;
   }
@@ -1280,8 +1280,7 @@ async function configCommand(
       if (value) {
         const why = 'the API key cannot be an argument — argv is readable by other processes and lands in shell history';
         const how = 'Run with --from-env VAR, pipe the key on stdin, or run with no input to be prompted';
-        if (json) console.error(JSON.stringify({ error: why, remedy: how }));
-        else { console.error(`Error: ${why}`); console.error(how); }
+        emitError(why, { json }, { remedy: how });
         process.exitCode = ExitCode.Usage;
         return;
       }
@@ -1313,8 +1312,7 @@ async function configCommand(
         if (!isConfigDirStorableForKey(dir, roots)) {
           const why = `refusing to store the API key in ${dir}: it is outside your user profile (${roots.join(', ')}), where its file permissions cannot be guaranteed on Windows.`;
           const how = 'Use PALEE_API_KEY at runtime instead, point PALEE_CONFIG_DIR under %LOCALAPPDATA% or %USERPROFILE%, or set PALEE_ALLOW_INSECURE_CONFIG_DIR=1 to override.';
-          if (json) console.error(JSON.stringify({ error: why, remedy: how }));
-          else { console.error(`Error: ${why}`); console.error(how); }
+          emitError(why, { json }, { remedy: how });
           process.exitCode = ExitCode.Usage;
           return;
         }
@@ -1430,7 +1428,7 @@ async function configCommand(
 
     const validActions = ['show', 'set-vault', 'set-provider', 'set-base-url', 'set-api-key', 'unset-api-key', 'test-connection', 'set-model'];
     if (json) {
-      console.error(JSON.stringify({ error: `unknown action '${action}'`, valid_actions: validActions }));
+      console.error(JSON.stringify(errorEnvelope(`unknown action '${action}'`, { valid_actions: validActions })));
     } else {
       console.error(`Error: unknown action '${action}'`);
       console.error(`Valid actions: ${validActions.join(', ')}`);
