@@ -128,7 +128,7 @@ Sources:[src/storage/atomic-write.ts](https://github.com/Kuldeep2822k/cli/blob/m
 | Principle | Implementation in Code |
 | --- | --- |
 | Deterministic Core | The SM-2 and dependency-graph engine modules are side-effect free and operate on plain objects [src/engine/sm2.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/sm2.ts)[src/engine/dependency.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/engine/dependency.ts) |
-| Separation of Concerns | CLI commands in `src/cli/` never call `fs` directly; they use `src/storage/` abstractions [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) |
+| Separation of Concerns | CLI handlers never write vault files directly; every vault write goes through `src/storage/`. Handlers may use read-only `fs` and own their non-vault stores (`config.ts`, `update-check.ts`) [bin/palee.ts](https://github.com/Kuldeep2822k/cli/blob/main/bin/palee.ts) |
 | Vault as Source of Truth | No external database is required. The `FileCache` is strictly for performance and can be deleted at any time [src/storage/cache.ts](https://github.com/Kuldeep2822k/cli/blob/main/src/storage/cache.ts) |
 | Human Oversight | AI-proposed scores must be confirmed by the user before `record_assessment` is invoked [planning/palee_cli_spec.md](https://github.com/Kuldeep2822k/cli/blob/main/planning/palee_cli_spec.md?plain=1) |
 

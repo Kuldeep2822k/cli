@@ -29,7 +29,7 @@ Six groups, and the arrows are the real import edges between them (numbers = imp
 
 ```mermaid
 flowchart TB
-    BIN["bin/palee.ts<br/>composition root<br/>11 commands wired to handlers"]
+    BIN["bin/palee.ts<br/>composition root<br/>11 commands wired to handlers<br/>(v0.5.2 snapshot; 13 today)"]
     CLI["src/cli<br/>13 modules · 3076 lines<br/>one handler per command"]
     VAL["src/validation<br/>26 modules · 3072 lines<br/>19 rules · read-only"]
     ENG["src/engine<br/>5 modules · 1430 lines<br/>pure, fs-free, deterministic"]

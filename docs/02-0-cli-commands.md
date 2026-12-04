@@ -149,18 +149,19 @@ PALEE is built for seamless integration into developer pipelines, shell scripts,
 
 ```typescript
 export function isJsonOutput(options?: { json?: boolean }): boolean {
-  if (options?.json) return true;
-  const env = process.env.PALEE_JSON;
-  return env === '1' || env?.toLowerCase() === 'true';
+  if (options?.json === false) return false;
+  if (options?.json === true) return true;
+  return isAffirmativeEnvFlag(process.env.PALEE_JSON);
 }
 ```
 
 ### JSON Selection Rules
 
 1. **Explicit Flag (`--json`)**: When `--json` is supplied, PALEE always outputs structured JSON to `stdout`.
-2. **Environment Variable (`PALEE_JSON`)**: Setting `PALEE_JSON=1` (or `true`, case-insensitive) selects JSON output without the flag — useful for scripts and cron jobs. This check is strict: only `1` and `true` select JSON, so `PALEE_JSON=yes` does nothing. (`PALEE_DEBUG` deliberately uses a looser rule — it enables on any value except empty or `0`.)
-3. **Piping Does Not Switch Formats**: Redirecting or piping `stdout` (`palee dashboard > metrics.txt`, `palee next | less`) keeps the human-readable report. This is deliberate: a redirected report stays readable, and machine consumers opt in explicitly (#357).
-4. **Structured Error Emission on `stderr`**: When JSON mode is active (via `--json` or `PALEE_JSON`) and a configuration/argument error occurs, PALEE formats the error message as a JSON payload on `stderr` and exits with code `2`:
+2. **Explicit Human Override (`json: false`)**: The human-only commands (`review`, `adopt`, `assess`, `roadmap`, `migrate`, `update`) pass `{ json: false }` to their vault resolution. That explicit false wins over `PALEE_JSON`, so an ambient environment variable cannot turn their output or failures into JSON.
+3. **Environment Variable (`PALEE_JSON`)**: Setting `PALEE_JSON=1` (or `true`, case-insensitive) selects JSON output without the flag — useful for scripts and cron jobs. This check is strict: only `1` and `true` select JSON, so `PALEE_JSON=yes` does nothing. (`PALEE_DEBUG` deliberately uses a looser rule — it enables on any value except empty or `0`.)
+4. **Piping Does Not Switch Formats**: Redirecting or piping `stdout` (`palee dashboard > metrics.txt`, `palee next | less`) keeps the human-readable report. This is deliberate: a redirected report stays readable, and machine consumers opt in explicitly (#357).
+5. **Structured Error Emission on `stderr`**: When JSON mode is active (via `--json` or `PALEE_JSON`) and a configuration/argument error occurs, PALEE formats the error message as a JSON payload on `stderr` and exits with code `2`:
    ```bash
    $ palee validate --json
    # If vault is unconfigured:
