@@ -33,6 +33,7 @@ import {
   resetHotMemory,
   regenerateIndex,
   rebuildHotAndIndex,
+  deriveHotState,
   readActiveSession,
   writeActiveSession,
   clearActiveSession,
@@ -64,7 +65,7 @@ import {
   type SessionIndexRead,
   type MemoryReadError,
 } from './sessions';
-import type { HotMemoryRead, HotMemoryReadState } from './memory';
+import type { DerivedHotState, HotMemoryRead, HotMemoryReadState, RebuildHotAndIndexOptions } from './memory';
 
 export {
   // Vault operations
@@ -125,6 +126,7 @@ export {
   resetHotMemory,
   regenerateIndex,
   rebuildHotAndIndex,
+  deriveHotState,
   readActiveSession,
   writeActiveSession,
   clearActiveSession,
@@ -140,6 +142,6 @@ export {
   MAX_HOT_WORDS,
 };
 
-export type { ParsedRoadmapResult, WikilinkRoadmapSection, LoadedTopic, LoadTopicsOptions, TopicMetadata, LoadTopicMetadataOptions, HotMemoryRead, HotMemoryReadState, ScanNotesOptions, LoadedSession, SessionIndexRead, MemoryReadError, TocEnumeration, TocSkippedLink };
+export type { ParsedRoadmapResult, WikilinkRoadmapSection, LoadedTopic, LoadTopicsOptions, TopicMetadata, LoadTopicMetadataOptions, HotMemoryRead, HotMemoryReadState, DerivedHotState, RebuildHotAndIndexOptions, ScanNotesOptions, LoadedSession, SessionIndexRead, MemoryReadError, TocEnumeration, TocSkippedLink };
 
 

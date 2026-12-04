@@ -111,6 +111,28 @@ function canonicalExistingPrefix(absolute: string): string {
 }
 
 /**
+ * Resolves a vault root the way {@link assertContainedInVault} compares it.
+ *
+ * @param vaultPath - Vault root as the caller has it (absolute or relative, and
+ * itself possibly reached through a link)
+ * @returns The canonical vault root: existing prefix resolved, missing tail kept
+ *
+ * @remarks
+ * A caller that asserts containment more than once in one operation — the write
+ * path does, before the lock, for the lock tree, and again immediately before
+ * the rename — can resolve the root once and hand the result to each assertion.
+ * That is a memorisation of the *same* answer within one operation, not a
+ * relaxation of the check: every call still canonicalises its own destination
+ * and still compares it against this root with the one `isWithinVault`
+ * predicate. A caller must not cache the value across operations: the vault
+ * root can be re-pointed by a link like any other path, and the write path's
+ * re-assertion is deliberately a fresh look at the vault as it is now.
+ */
+function resolveVaultRoot(vaultPath: string): string {
+  return canonicalExistingPrefix(path.resolve(vaultPath));
+}
+
+/**
  * Resolves a write destination against the vault and refuses it if it lands outside.
  *
  * @param vaultPath - Vault root as the caller has it (absolute or relative, and
@@ -119,6 +141,13 @@ function canonicalExistingPrefix(absolute: string): string {
  * relative path is resolved against the vault root, so a caller that goes on to
  * hand its own argument to `fs` must pass an absolute one — or use the returned
  * path, which is what `atomicWrite` does (#264)
+ * @param resolvedVault - Optional result of {@link resolveVaultRoot} for the same
+ * `vaultPath`, when the caller is asserting several destinations inside one
+ * operation. Omitted means "resolve it now", which is what every single-shot
+ * caller does. Passing a root resolved for a different vault path is a caller
+ * bug this parameter cannot detect; the destination is still canonicalised and
+ * compared, so the worst case is the same prefix mismatch a wrong `vaultPath`
+ * would already produce.
  * @returns The canonical destination path, for callers that want to write or
  * report exactly the path that was certified
  * @throws {NodeError} With code `ECONTAINMENT` when the resolved destination
@@ -164,14 +193,18 @@ function canonicalExistingPrefix(absolute: string): string {
  * path is itself, and the bytes stay in the vault's own directory tree — the
  * residual #218 left open deliberately).
  */
-function assertContainedInVault(vaultPath: string, destinationPath: string): string {
-  const resolvedVault = canonicalExistingPrefix(path.resolve(vaultPath));
+function assertContainedInVault(
+  vaultPath: string,
+  destinationPath: string,
+  resolvedVault?: string
+): string {
+  const canonicalVault = resolvedVault ?? resolveVaultRoot(vaultPath);
   const absolute = path.isAbsolute(destinationPath)
     ? path.resolve(destinationPath)
-    : path.resolve(resolvedVault, destinationPath);
+    : path.resolve(canonicalVault, destinationPath);
   const canonical = canonicalExistingPrefix(absolute);
 
-  if (!isWithinVault(resolvedVault, canonical)) {
+  if (!isWithinVault(canonicalVault, canonical)) {
     const refusal = new Error(
       `${CONTAINMENT_MESSAGE_PREFIX} ${destinationPath} resolves to ${canonical}`
     ) as NodeError;
@@ -182,4 +215,4 @@ function assertContainedInVault(vaultPath: string, destinationPath: string): str
   return canonical;
 }
 
-export { assertContainedInVault, isContainmentError };
+export { assertContainedInVault, isContainmentError, resolveVaultRoot };

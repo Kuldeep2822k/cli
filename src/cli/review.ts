@@ -1,4 +1,3 @@
-import fs from 'fs';
 import { loadConfig } from './config';
 import { resolveVaultTarget } from './vault-echo';
 import { ExitCode, exitCodeFor } from './exit-codes';
@@ -7,14 +6,13 @@ import { programName } from './program-name';
 import { sanitizeForDisplay } from './display-safety';
 import {
   loadTopics,
-  parseFrontmatter,
   updateFrontmatter,
   computeFingerprint,
   atomicWrite,
 } from '../storage';
 import { formatLocalDateOnly } from '../engine/sm2';
 import { buildReviewUpdate } from '../application/record-review';
-import { NodeError, ReviewOptions } from '../types';
+import { ReviewOptions } from '../types';
 
 /**
  * CLI command handler for recording a spaced repetition (SM-2) review for a topic.
@@ -70,42 +68,22 @@ async function reviewCommand(topicQuery: string, qualityStr: string, options: Re
 
     const topic = resolution.topic;
     const { filePath } = topic;
-    const initialFingerprint = computeFingerprint(topic.content);
+    // One read, not four (WS7-002). The loader has just read and parsed this
+    // note — its bytes are `topic.content` and its parse is `topic.frontmatter`
+    // — so the pre-lock re-read that used to sit here only duplicated work it
+    // could not improve on: the authoritative freshness check is `atomicWrite`'s
+    // OCC read under the target lock, which re-reads the destination and
+    // compares it against this fingerprint. A note that changed after the load
+    // still conflicts; it now does so one lock later instead of twice.
+    const baseContent = topic.content;
+    const baseFingerprint = computeFingerprint(baseContent);
 
-    // OCC TOCTOU Protection: Re-read disk immediately prior to write
-    let freshContent: string;
-    try {
-      if (!fs.existsSync(filePath)) {
-        const err = new Error(`OCC conflict: Topic note ${filePath} does not exist`) as NodeError;
-        err.code = 'ECONFLICT';
-        throw err;
-      }
-      freshContent = fs.readFileSync(filePath, 'utf8');
-    } catch (readErr: unknown) {
-      if ((readErr as NodeError).code === 'ENOENT') {
-        const conflictErr = new Error(`OCC conflict: Topic note ${filePath} does not exist or was removed`) as NodeError;
-        conflictErr.code = 'ECONFLICT';
-        throw conflictErr;
-      }
-      throw readErr;
-    }
-
-    const freshFingerprint = computeFingerprint(freshContent);
-
-    if (initialFingerprint !== freshFingerprint) {
-      const conflictErr = new Error(`OCC conflict: Topic note ${filePath} was modified concurrently during review`) as NodeError;
-      conflictErr.code = 'ECONFLICT';
-      throw conflictErr;
-    }
-
-    const { frontmatter: rawFm } = parseFrontmatter(freshContent);
-    const frontmatter = rawFm || {};
     const reviewedAt = new Date();
-    const { updates, newState, dueDate, early, currentDueAt } = buildReviewUpdate(frontmatter, quality, reviewedAt);
+    const { updates, newState, dueDate, early, currentDueAt } = buildReviewUpdate(topic.frontmatter, quality, reviewedAt);
 
-    const updatedContent = updateFrontmatter(freshContent, updates);
+    const updatedContent = updateFrontmatter(baseContent, updates);
 
-    await atomicWrite(vaultPath, filePath, updatedContent, freshFingerprint);
+    await atomicWrite(vaultPath, filePath, updatedContent, baseFingerprint);
 
     console.log(`✓ Review recorded for ${sanitizeForDisplay(topic.title)}`);
     console.log(`  Quality: ${quality}`);

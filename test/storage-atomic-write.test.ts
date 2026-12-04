@@ -373,6 +373,18 @@ describe('atomic write mode preservation and durability (#318, #333)', () => {
     const dirOpenIdx = events.findIndex(
       (e, i) => i > renameIdx && e.type === 'open' && e.path === dir
     );
+    if (process.platform === 'win32') {
+      // WS7-008: win32 raises EPERM on a directory fsync every time, so the
+      // post-rename durability pass is platform-gated off instead of attempted
+      // and swallowed. The pin flipped from "the attempt happens" to "the
+      // attempt is not paid for where it cannot succeed".
+      assert.strictEqual(
+        dirOpenIdx,
+        -1,
+        'win32 must not open the containing directory after the rename: the fsync cannot succeed there'
+      );
+      return;
+    }
     assert.ok(dirOpenIdx >= 0, `no open of the containing directory (${dir}) after the rename`);
     const dirOpen = events[dirOpenIdx] as Extract<FsEvent, { type: 'open' }>;
     if (dirOpen.fd !== null) {
@@ -381,11 +393,15 @@ describe('atomic write mode preservation and durability (#318, #333)', () => {
         'the directory fd was opened but never fsync-ed'
       );
     }
-    // win32 note: the open itself may fail (or the fsync on the handle does); the
-    // fix swallows that, so recording the *attempt* is the platform-agnostic pin.
+    // POSIX keeps the best-effort flush; a filesystem that refuses it is
+    // swallowed, so recording the *attempt* is the platform-agnostic pin there.
   });
 
-  test('a refused directory fsync does not fail the write (#333)', async () => {
+  test('a refused directory fsync does not fail the write (#333)', {
+    // The refusal path only exists where the flush is attempted at all; on win32
+    // the platform gate (WS7-008) skips the block before any fd exists.
+    skip: process.platform === 'win32' ? 'directory fsync is platform-gated off on win32' : false,
+  }, async () => {
     const file = path.join(vaultPath, 'dir-fsync-refused.md');
     await atomicWrite(vaultPath, file, '# seed');
 

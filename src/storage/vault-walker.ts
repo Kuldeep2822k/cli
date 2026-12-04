@@ -113,12 +113,27 @@ function walkVault(vaultPath: string, options: WalkOptions = {}): string[] {
   const visited = new Set<string>();
   const customExcluded = new Set([...EXCLUDED_DIRS, ...excludeDirs]);
   const absoluteVault = path.resolve(vaultPath);
-  const resolvedVaultPath = fs.existsSync(absoluteVault) ? fs.realpathSync(absoluteVault) : absoluteVault;
+  // One probe chain instead of four (WS7-005): `realpathSync` resolves the root
+  // or throws when it is missing, `statSync` answers existence, type and size,
+  // and `accessSync` answers readability. The `existsSync` pair this replaces
+  // asked the same question twice and, on a missing root, could only report
+  // `false` — a state `statSync` reports as `ENOENT` with the same outcome.
+  // Every error still resolves to the same message it always did: an
+  // unreadable root is what `existsSync` (which swallows every errno) used to
+  // report as "does not exist", so a failed stat keeps that wording.
+  let resolvedVaultPath: string;
+  try {
+    resolvedVaultPath = fs.realpathSync(absoluteVault);
+  } catch {
+    resolvedVaultPath = absoluteVault;
+  }
 
-  if (!fs.existsSync(resolvedVaultPath)) {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.statSync(resolvedVaultPath);
+  } catch {
     throw new Error(`Vault path does not exist: ${resolvedVaultPath}`);
   }
-  const rootStat = fs.statSync(resolvedVaultPath);
   if (!rootStat.isDirectory()) {
     throw new Error(`Vault path is not a directory: ${resolvedVaultPath}`);
   }

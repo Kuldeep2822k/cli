@@ -613,23 +613,66 @@ export async function regenerateIndex(vaultPath: string, scanned?: SessionScan):
 }
 
 /**
- * Re-scans all session files on disk and rebuilds both `hot.md` and `index.md`.
+ * The values `hot.md` is derived from, as one snapshot of the session scan and
+ * the active-session marker.
  *
- * @param vaultPath - Vault root path
- * @returns Promise resolving when rebuilding completes
- * @remarks Finds the newest completed session file and generates active hot memory and session index.
- * @example
- * ```typescript
- * await rebuildHotAndIndex('/vault');
- * ```
+ * @remarks
+ * Split from {@link rebuildHotAndIndex} so a caller that needs the derived state
+ * *and* intends to write `hot.md` with its own final fields — `session start`
+ * supplying a brand-new active topic — can do it in one write instead of
+ * letting the rebuild write a first version and overwriting it. The fields are
+ * the exact values the rebuild used to compute inline; nothing about their
+ * derivation changed.
  */
-export async function rebuildHotAndIndex(vaultPath: string): Promise<void> {
-  // One scan feeds both views (#565 P2-09): its rows go to `index.md` below and
-  // its newest confirmed session becomes `hot.md`. Both files describe the same
-  // snapshot, so they cannot disagree about which sessions exist.
-  const scanned = scanSessions(getSessionsDir(vaultPath));
-  const newestSession = scanned.newest;
+export interface DerivedHotState {
+  /** Filename stem of the newest eligible session, or `null` when there is none */
+  lastSessionId: string | null;
+  /** `active_topic` the marker names, or `null` */
+  activeTopicId: string | null;
+  /** Normalized `started_at` from the marker, or `null` */
+  startedAt: string | null;
+  /** Summary body for hot.md: the newest session's body, else the empty-state sentence */
+  body: string;
+}
 
+/**
+ * Options for {@link rebuildHotAndIndex}.
+ *
+ * @remarks
+ * Both overrides exist so a caller whose event *is* the change — `session end`
+ * clearing the active topic it just recorded — can have the rebuild write the
+ * post-event `hot.md` in the same pass that writes `index.md`. Without them the
+ * caller had to rebuild (one hot write) and then `updateHotMemory` the same file
+ * again milliseconds later under a second lock (WS7-004).
+ */
+export interface RebuildHotAndIndexOptions {
+  /**
+   * The topic whose active-session marker this caller is about to clear. The
+   * rebuild still reads the marker — its `started_at` belongs in `hot.md` — but
+   * records `active_topic: null` instead of the topic it names, so the cleared
+   * marker and the cleared working memory are written as one state.
+   */
+  endingTopicId?: string;
+  /**
+   * `last_session` to record instead of the newest scanned session's stem: the
+   * session this `session end` has just written. The scan is still the source of
+   * the body and the index rows, so the two views keep one snapshot.
+   */
+  lastSessionId?: string;
+}
+
+/**
+ * Derives the hot-memory fields from one session scan plus the active marker.
+ *
+ * @param vaultPath - Vault root path (for the marker read only)
+ * @param scanned - A rebuild's shared session scan
+ * @returns The values {@link updateHotMemory} needs for the derived `hot.md`
+ * @remarks The body/started_at rules are the rebuild's own (BUG-005, #329), kept
+ * in one place so a caller reading the state and a caller writing it cannot
+ * disagree about which session hot memory describes.
+ */
+function deriveHotFromScan(vaultPath: string, scanned: SessionScan): DerivedHotState {
+  const newestSession = scanned.newest;
   const activeSession = readActiveSession(vaultPath);
   if (newestSession) {
     // Derive the id from the filename stem, not frontmatter.session_id: hot.md
@@ -637,36 +680,91 @@ export async function rebuildHotAndIndex(vaultPath: string): Promise<void> {
     // (valid-hot-memory checks fm.last_session there), so a disagreeing
     // session_id would leave a dangling reference (#359).
     const lastSessionId = sessionStem(newestSession.file);
-    const activeTopicId = activeSession?.topic_id || null;
     // #329: `hot.md` is derived from this note, so its `started_at` has to agree with
-    // the note it came from. Dropping the fifth argument let `updateHotMemory`'s
-    // default blank the field on every rebuild. Normalize through `Date` so the
-    // session/hot full ISO form (ms + `Z`) is what lands in `hot.md` — never the
-    // `YYYY-MM-DD` shape the review/due fields use — and keep an absent or
-    // unparseable start as `null` rather than the string "null" (BUG-005: such a
-    // note is still selected, so it must still yield a usable working memory).
+    // the note it came from. Normalize through `Date` so the session/hot full ISO
+    // form (ms + `Z`) is what lands in `hot.md` — never the `YYYY-MM-DD` shape the
+    // review/due fields use — and keep an absent or unparseable start as `null`
+    // rather than the string "null" (BUG-005: such a note is still selected, so it
+    // must still yield a usable working memory).
     const rawStarted = activeSession?.started_at;
     let newestStartMs = Number.NaN;
     if (typeof rawStarted === 'string') {
       newestStartMs = Date.parse(rawStarted.trim());
     }
-    const startedAt = Number.isNaN(newestStartMs) ? null : new Date(newestStartMs).toISOString();
-    await updateHotMemory(
-      vaultPath,
+    return {
       lastSessionId,
-      activeTopicId,
-      newestSession.body,
-      startedAt
-    );
-  } else {
-    await updateHotMemory(
-      vaultPath,
-      null,
-      activeSession?.topic_id || null,
-      activeSession ? 'Active learning session in progress.' : 'No learning history recorded yet.',
-      activeSession?.started_at || null
-    );
+      activeTopicId: activeSession?.topic_id || null,
+      startedAt: Number.isNaN(newestStartMs) ? null : new Date(newestStartMs).toISOString(),
+      body: newestSession.body,
+    };
   }
+  return {
+    lastSessionId: null,
+    activeTopicId: activeSession?.topic_id || null,
+    startedAt: activeSession?.started_at || null,
+    body: activeSession ? 'Active learning session in progress.' : 'No learning history recorded yet.',
+  };
+}
+
+/**
+ * Reads what {@link rebuildHotAndIndex} would write, without writing it.
+ *
+ * @param vaultPath - Vault root path
+ * @returns The derived `hot.md` fields for the vault as it is now
+ * @remarks For a caller that must write `hot.md` with its own final active-topic
+ * fields — `session start` on a fresh or corrupt working memory — so the rebuild
+ * does not write one version only to have it rewritten. `index.md` is not
+ * regenerated by such a caller: no canonical session changed, and the index is a
+ * rebuildable projection whose absence is a legal state.
+ * @example
+ * ```typescript
+ * const state = deriveHotState('/vault');
+ * await updateHotMemory('/vault', state.lastSessionId, 'T-1', state.body, new Date().toISOString());
+ * ```
+ */
+export function deriveHotState(vaultPath: string): DerivedHotState {
+  return deriveHotFromScan(vaultPath, scanSessions(getSessionsDir(vaultPath)));
+}
+
+/**
+ * Re-scans all session files on disk and rebuilds both `hot.md` and `index.md`.
+ *
+ * @param vaultPath - Vault root path
+ * @param options - Post-event overrides (see {@link RebuildHotAndIndexOptions})
+ * @returns Promise resolving when rebuilding completes
+ * @remarks Finds the newest completed session file and generates active hot memory and session index.
+ * @example
+ * ```typescript
+ * await rebuildHotAndIndex('/vault');
+ * ```
+ */
+export async function rebuildHotAndIndex(
+  vaultPath: string,
+  options: RebuildHotAndIndexOptions = {}
+): Promise<void> {
+  // One scan feeds both views (#565 P2-09): its rows go to `index.md` below and
+  // its newest confirmed session becomes `hot.md`. Both files describe the same
+  // snapshot, so they cannot disagree about which sessions exist.
+  const scanned = scanSessions(getSessionsDir(vaultPath));
+  const derived = deriveHotFromScan(vaultPath, scanned);
+
+  // The caller's event is the authority on these two fields; everything else
+  // (body, `started_at`) still comes from the one snapshot above, so hot.md and
+  // index.md keep describing the same set of sessions.
+  if (options.endingTopicId !== undefined && derived.activeTopicId === options.endingTopicId) {
+    derived.activeTopicId = null;
+  }
+  if (options.lastSessionId !== undefined) {
+    derived.lastSessionId = options.lastSessionId;
+  }
+
+  await updateHotMemory(
+    vaultPath,
+    derived.lastSessionId,
+    derived.activeTopicId,
+    derived.body,
+    derived.startedAt
+  );
 
   await regenerateIndex(vaultPath, scanned);
 }
