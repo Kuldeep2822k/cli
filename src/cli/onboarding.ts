@@ -3,6 +3,7 @@
  * Shared guidance, validation, and empty-state messaging for PALEE CLI
  */
 
+import { stringifyMachineOutput } from './display-safety';
 import fs from 'fs';
 import path from 'path';
 import { programName } from './program-name';
@@ -71,7 +72,7 @@ export function isJsonOutput(options?: { json?: boolean }): boolean {
 export function emitError(error: unknown, options?: { json?: boolean }): void {
   const message = error instanceof Error ? error.message : String(error);
   if (isJsonOutput(options)) {
-    console.error(JSON.stringify({ error: message }));
+    console.error(stringifyMachineOutput({ error: message }));
   } else {
     console.error(`Error: ${message}`);
   }

@@ -3,14 +3,23 @@
  * read models. These are pure: no Commander, no process, no I/O.
  */
 
+import { parseCalendarDay } from '../engine/sm2';
+
 /**
  * Coerce a raw `due_at` value into a Date, treating empty/absent and
  * unparseable values as `null` (never scheduled).
+ *
+ * @remarks
+ * A date-only `YYYY-MM-DD` is a local calendar day, not UTC midnight. The read
+ * path and the write path share `parseCalendarDay`, so a topic due today becomes
+ * actionable at local midnight instead of waiting for 00:00 UTC (INV-20).
  */
 export function normalizeDueDate(raw: string | Date | null | undefined): Date | null {
   if (!raw) return null;
-  const d = raw instanceof Date ? raw : new Date(raw);
-  return Number.isNaN(d.getTime()) ? null : d;
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : raw;
+  }
+  return parseCalendarDay(raw);
 }
 
 /**

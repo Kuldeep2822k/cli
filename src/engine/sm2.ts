@@ -252,6 +252,61 @@ function formatLocalDateOnly(date: Date): string {
 }
 
 /**
+ * Parses a stored calendar day or instant into a `Date`.
+ *
+ * @param raw - A `Date`, a date-only `YYYY-MM-DD` string, or any parseable date string
+ * @returns A local-midnight `Date` for a date-only value, the parsed instant for other
+ *   strings, or `null` when the value is empty or unparseable
+ *
+ * @remarks
+ * One parser for both the write path (`computeDueDate`) and the read path
+ * (`normalizeDueDate`): a date-only `due_at` is a **local** calendar day. Parsing
+ * it with `new Date('YYYY-MM-DD')` reads UTC midnight and hides a topic due today
+ * from every timezone east of UTC until 00:00 UTC. The local constructor is the
+ * only branch that keeps the stored day and the displayed day the same.
+ */
+function parseCalendarDay(raw: string | Date): Date | null {
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return null;
+    // Clone and zero the local time; the year/month/day constructor maps years
+    // 0-99 to 1900-1999, so a legitimate `Date` with local year 99 would move a
+    // century. `setHours` preserves the calendar day the caller gave us.
+    const date = new Date(raw.getTime());
+    date.setHours(0, 0, 0, 0);
+    return date;
+  }
+  // A caller that bypassed the exported type (an epoch number, a frontmatter
+  // value of another type) has no calendar day; return null rather than
+  // dereferencing `.trim()` on it.
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year = 0, month = 1, day = 1] = trimmed.split('-').map(Number);
+    // `new Date(year, ...)` maps years 0-99 to 1900-1999, and for year 0 it
+    // normalises 0000-02-29 (a valid leap day) to March 1 before a later
+    // `setFullYear(0)` can repair the month/day. Build on a neutral date and set
+    // all three components together, then validate the result.
+    const date = new Date(2000, 0, 1);
+    date.setFullYear(year, month - 1, day);
+    date.setHours(0, 0, 0, 0);
+    // The constructor normalises an impossible day (2026-02-30 -> 2026-03-02).
+    // A stored due date that names no real calendar day has no schedule to
+    // advance; reject it in the one parser both paths use.
+    if (
+      date.getFullYear() !== year ||
+      date.getMonth() !== month - 1 ||
+      date.getDate() !== day
+    ) {
+      return null;
+    }
+    return date;
+  }
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+/**
  * Computes a target review due date by advancing calendar days in the local timezone.
  *
  * @remarks
@@ -275,17 +330,11 @@ function formatLocalDateOnly(date: Date): string {
  * ```
  */
 function computeDueDate(fromDate: Date | string, days: number): Date {
-  let due: Date;
-  if (typeof fromDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fromDate.trim())) {
-    // The regex above guarantees exactly three numeric parts
-    const [year = 0, month = 1, day = 1] = fromDate.trim().split('-').map(Number);
-    due = new Date(year, month - 1, day);
-    if (year >= 0 && year < 100) {
-      due.setFullYear(year);
-    }
-  } else {
-    due = new Date(fromDate);
+  const parsed = parseCalendarDay(fromDate);
+  if (parsed === null) {
+    throw new Error(`Invalid baseline date: ${formatDiagnosticValue(fromDate)}`);
   }
+  const due = new Date(parsed.getTime());
   // Perform calendar arithmetic in local timezone to avoid cross-DST shift bugs
   due.setDate(due.getDate() + days);
   // Defense in depth for callers that bypass `processReview`'s cap: `setDate` past
@@ -302,6 +351,7 @@ export {
   calculateEaseFactorDelta,
   processReview,
   computeDueDate,
+  parseCalendarDay,
   formatLocalDateOnly,
   roundHalfUp,
 };

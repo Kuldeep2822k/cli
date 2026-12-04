@@ -165,6 +165,29 @@ describe('topic query resolution (#347, #348)', () => {
     );
   });
 
+  test('an exact title wins over a longer title that contains it', async () => {
+    await runInTempVault(
+      { 'git.md': note('Git', 'T-git'), 'git-rebase.md': note('Git Rebase', 'T-git-rebase') },
+      async () => {
+        const output = await captureOutput(() => progressCommand({ topic: 'Git' }));
+        assert.match(output, /Progress for: Git\b/, output);
+        assert.doesNotMatch(output, /Git Rebase/, 'the exact title must not lose to a substring neighbour');
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+      }
+    );
+  });
+
+  test('a lowercase ID substring still matches', async () => {
+    await runInTempVault(
+      { 'basics.md': note('Foundations', 'T-basics') },
+      async () => {
+        const output = await captureOutput(() => progressCommand({ topic: 't-bas' }));
+        assert.match(output, /Progress for: Foundations/, output);
+        assert.strictEqual(process.exitCode ?? 0, 0, output);
+      }
+    );
+  });
+
   test('the resolver treats palee_id and the loaded id as the same key', async () => {
     // `progress` matched on `t.id`, `review` on `t.palee_id`; the loader sets both
     // from one value, and the shared helper must keep matching either spelling.

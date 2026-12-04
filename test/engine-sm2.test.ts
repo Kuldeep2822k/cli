@@ -360,12 +360,40 @@ describe('SM-2 Algorithm', () => {
     assert.strictEqual(fromObject.getDate(), fromString.getDate());
   });
 
-  test('computeDueDate takes no epoch-number baseline', () => {
+  test('computeDueDate preserves a Date baseline in years 0000-0099', () => {
+    // `new Date(year, month, day)` maps 0-99 to 1900-1999. A Date whose local
+    // year is 99 is legal and must not move a century when used as a baseline.
+    const year99 = new Date(2000, 0, 1);
+    year99.setFullYear(99, 0, 1);
+    year99.setHours(12, 0, 0, 0);
+    const due = computeDueDate(year99, 0);
+    assert.strictEqual(due.getFullYear(), 99);
+    assert.strictEqual(due.getMonth(), 0);
+    assert.strictEqual(due.getDate(), 1);
+  });
+
+  test('computeDueDate accepts 0000-02-29 as a real leap day', () => {
+    // Year 0 is a leap year; the year/month/day constructor maps it to 1900 and
+    // normalises Feb 29 to March 1 before a separate setFullYear can repair it.
+    const due = computeDueDate('0000-02-29', 0);
+    assert.strictEqual(due.getFullYear(), 0);
+    assert.strictEqual(due.getMonth(), 1);
+    assert.strictEqual(due.getDate(), 29);
+  });
+
+  test('computeDueDate rejects an impossible date-only baseline', () => {
+    // One parser for both paths: a stored day that does not exist must not be
+    // normalised into a different schedule by `new Date(year, month, day)`.
+    assert.throws(() => computeDueDate('2026-02-30', 1), /Invalid baseline date/);
+    assert.throws(() => computeDueDate('2026-13-01', 1), /Invalid baseline date/);
+  });
+
+  test('computeDueDate refuses an epoch-number baseline at runtime', () => {
     // `new Date(1700000000000)` is a UTC instant, and its local calendar day can be
-    // the day before the stamped one west of UTC. Excluded at the type level rather
-    // than normalized, because no caller or test ever passed one.
+    // the day before the stamped one west of UTC. Excluded at the type level and
+    // refused at runtime, because no caller or test ever passed one legitimately.
     // @ts-expect-error - fromDate accepts Date | string only
-    computeDueDate(1_700_000_000_000, 1);
+    assert.throws(() => computeDueDate(1_700_000_000_000, 1), /Invalid baseline date/);
   });
 });
 

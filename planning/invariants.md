@@ -40,7 +40,7 @@ Every invariant is addressed by its stable `INV-` ID (for example `INV-11`), nev
 
 ## Resolution and CLI
 
-- **INV-27** — Resolution precedence is exact ID, exact title/filename, legacy alias, normalized slug, then token-distance match.
+- **INV-27** — Resolution precedence is exact ID, exact title (case-insensitive), then case-insensitive ID/title substring, and finally the exact vault path. Legacy alias, normalized-slug and token-distance rungs are planned, not shipped; INV-28 governs ambiguity at every shipped rung.
 - **INV-28** — Ambiguous matches require interactive selection or return a deterministic non-interactive error.
 - **INV-29** — Non-AI commands open no network sockets.
 - **INV-30** — `--json`/`PALEE_JSON` output contains no ANSI control sequences.
